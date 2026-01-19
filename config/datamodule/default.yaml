@@ -1,0 +1,5 @@
+_target_: ames.datamodule.datamodule.DataModule
+dataloader_params:
+  batch_size: 128
+  num_workers: 2
+  pin_memory: true

@@ -1,0 +1,33 @@
+[project]
+name = "ames"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "datamol>=0.12.5",
+    "hydra-colorlog>=1.2.0",
+    "hydra-core>=1.3.2",
+    "hydra-optuna-sweeper>=1.2.0",
+    "lightning>=2.6.0",
+    "molfeat>=0.11.0",
+    "rdkit>=2025.9.3",
+    "rich>=14.2.0",
+    "torch>=2.9.1",
+    "torch-geometric>=2.7.0",
+    "torchvision>=0.24.1",
+]
+
+[dependency-groups]
+dev = [
+    "ipython>=9.9.0",
+    "jupyter>=1.1.1",
+    "ruff>=0.14.11",
+]
+[project.scripts]
+ames-train = "ames.train:main"
+ames-eval = "ames.eval:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ames*"]
