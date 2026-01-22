@@ -1,16 +1,11 @@
-from itertools import chain
 import datamol as dm
-
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 from rdkit.Chem import Draw
 from rdkit.Chem.Draw import rdMolDraw2D
 
-import matplotlib.pyplot as plt
-from matplotlib.patches import Patch
-
-
 from ames.datamodule.utils import SMARTS
-from ames.explain.utils import vec2text, svg_to_rgba_resvg
-
+from ames.explain.utils import svg_to_rgba_resvg, vec2text
 
 PALETTE = {
     0: (0.1215686275, 0.4666666667, 0.7058823529, 0.6),  # blue
@@ -24,13 +19,6 @@ PALETTE = {
     8: (0.7372549020, 0.7411764706, 0.1333333333, 0.6),  # olive
     9: (0.0901960784, 0.7450980392, 0.8117647059, 0.6),  # cyan
 }
-
-
-def get_matching_atoms(mol, query):
-    query_smarts = dm.from_smarts(query)
-    matches = mol.GetSubstructMatches(query_smarts, uniquify=False, useChirality=False)
-    matches = set(chain.from_iterable(matches))
-    return list(matches)
 
 
 def plot_molecule(mol, atoms):

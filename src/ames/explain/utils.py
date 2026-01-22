@@ -1,14 +1,29 @@
-from torch_geometric.data import Batch
-import tempfile
 import os
 import subprocess
-from PIL import Image
+import tempfile
+from itertools import chain
+
+import datamol as dm
 import numpy as np
+from PIL import Image
+from torch_geometric.data import Batch
 
 from ames import settings
-from ames.modules.model import Model
 from ames.datamodule.dataset import MolDataset
 from ames.datamodule.utils import SMARTS
+from ames.modules.model import Model
+
+
+def get_matching_atoms(mol, query):
+    if isinstance(mol, str):
+        mol = dm.to_mol(mol)
+
+    if isinstance(query, str):
+        query = dm.from_smarts(query)
+
+    matches = mol.GetSubstructMatches(query, uniquify=False, useChirality=False)  # type: ignore
+    matches = set(chain.from_iterable(matches))
+    return list(matches)
 
 
 def load_latest_checkpoint():
