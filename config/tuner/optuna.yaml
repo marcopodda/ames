@@ -46,4 +46,4 @@ hydra:
     # define hyperparameter search space
     params:
       model.opt_params.lr: interval(0.001, 0.01)
-      model.model_params.dim_embedding: choice(32, 48, 64)
+      model.mp_params.dim_embedding: choice(32, 48, 64)

@@ -1,8 +1,8 @@
 _target_: ames.modules.model.Model
-model_params:
+mp_params:
   num_layers: 2
-  dim_nodes: 9
-  dim_edges: 3
+  dim_nodes: 22
+  dim_edges: 8
   dim_embedding: 64
   dim_output: 10
 opt_params:

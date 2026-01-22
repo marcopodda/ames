@@ -24,15 +24,15 @@ def build_metrics_dict(stage):
 class Model(L.LightningModule):
     def __init__(
         self,
-        model_params: dict,
+        mp_params: dict,
         opt_params: dict,
         sched_params: dict | None,
     ):
         super().__init__()
-        self.model_params = model_params
+        self.mp_params = mp_params
         self.opt_params = opt_params
         self.sched_params = sched_params
-        self.model = MPNetwork(**model_params)
+        self.mpnet = MPNetwork(**mp_params)
         self.criterion = nn.BCEWithLogitsLoss()
         self.save_hyperparameters()
 
@@ -48,7 +48,7 @@ class Model(L.LightningModule):
         self.predictions = {"train": {}, "val": {}, "test": {}}
 
     def forward(self, data):
-        return self.model(data.x, data.edge_index, data.edge_attr, data.batch)
+        return self.mpnet(data.x, data.edge_index, data.edge_attr, data.batch)
 
     def _shared_eval_step(self, data, stage="train"):
         output = self(data)
@@ -122,7 +122,7 @@ class Model(L.LightningModule):
             df.to_csv(output_dir / "csv" / f"{stage}_predictions.csv", index=False)
 
     def configure_optimizers(self):
-        optimizer = torch.optim.Adam(self.model.parameters(), **self.opt_params)
+        optimizer = torch.optim.Adam(self.mpnet.parameters(), **self.opt_params)
         if self.sched_params is not None:
             scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, **self.sched_params)
             lr_scheduler = {"scheduler": scheduler, "monitor": "val/best_metric"}

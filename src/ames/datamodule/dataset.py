@@ -2,9 +2,9 @@ import pandas as pd
 import torch
 
 from torch_geometric.data import InMemoryDataset
-from torch_geometric.utils import from_smiles
 
 from .. import settings
+from .features import from_smiles
 
 
 class MolDataset(InMemoryDataset):
@@ -50,9 +50,6 @@ class MolDataset(InMemoryDataset):
         data_list = []
         for s, t in zip(smiles, targets):
             data = from_smiles(s)
-            data["x"] = data["x"].float()
-            data["edge_attr"] = data["edge_attr"].float()
-            data["edge_index"] = data["edge_index"].long()
             data["y"] = torch.tensor(t.reshape(1, -1), dtype=torch.float)
             data_list.append(data)
 
