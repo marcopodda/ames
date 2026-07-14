@@ -24,6 +24,7 @@ def test_scheduler_runs_before_early_stopping():
     cfg = compose_train()
 
     assert cfg.model.sched_params.patience < cfg.callbacks.early_stopping.patience
+    assert cfg.model.sched_params.mode == "min"
     assert cfg.callbacks.model_checkpoint.monitor == "val/f1"
     assert cfg.callbacks.early_stopping.monitor == "val/f1"
 

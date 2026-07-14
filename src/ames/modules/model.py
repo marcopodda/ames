@@ -121,6 +121,6 @@ class Model(L.LightningModule):
         optimizer = torch.optim.Adam(self.parameters(), **self.opt_params)
         if self.sched_params is not None:
             scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, **self.sched_params)
-            lr_scheduler = {"scheduler": scheduler, "monitor": "val/f1"}
+            lr_scheduler = {"scheduler": scheduler, "monitor": "val/loss"}
             return {"optimizer": optimizer, "lr_scheduler": lr_scheduler}
         return optimizer

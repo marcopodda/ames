@@ -1,0 +1,133 @@
+# Architecture and contracts
+
+## System outline
+
+```text
+CSV + SMILES
+  -> RDKit molecule
+  -> PyG graph + multilabel target + SMARTS atom mask
+  -> MixConv + repeated GINConv
+  -> sum-pooled graph embedding
+  -> linear ten-label logits
+  -> classification metrics and CAM decomposition
+```
+
+Production code lives in `src/ames`; notebook-only presentation and exploratory
+checkpoint selection live in `notebooks`. Do not move HTML, browser export, or
+exploratory checkpoint discovery back into the production package.
+
+## Ordered label contract
+
+The canonical order is `settings.SMARTS_NAMES`:
+
+```text
+halide, amine, carboxylic_esters, ketone, ether,
+carboxylic_acid, arene, carboxylic_amides, nitro, hydroxyl
+```
+
+This order simultaneously defines:
+
+- raw CSV target columns;
+- `Data.y` columns;
+- `Data.mask` columns;
+- model output logits;
+- prediction CSV columns;
+- metric columns, legend colours, and report labels.
+
+Never reorder or rename one consumer alone.
+
+## Graph contract
+
+Each cached graph contains:
+
+| Field | Shape/type | Meaning |
+|---|---|---|
+| `x` | `[atoms, 22]` float | atom features |
+| `edge_index` | `[2, directed_edges]` long | both bond directions |
+| `edge_attr` | `[directed_edges, 8]` float | bond features |
+| `y` | `[1, 10]` float | binary functional-group labels |
+| `mask` | `[atoms, 10]` integer | SMARTS atom membership |
+| `smiles` | string | original row identifier |
+
+One parsed RDKit molecule produces both graph features and masks. Targets must
+be complete binary values. Unknown feature categories fail explicitly rather
+than silently mapping to an “other” feature.
+
+PyG caches are `processed/<split>-v<CACHE_VERSION>.pt`. Bump
+`MolDataset.CACHE_VERSION` after any change that can alter graph tensors,
+SMARTS masks, label ordering, or CSV interpretation. Old caches are not deleted
+automatically.
+
+## Model contract
+
+Fixed structural dimensions come from source constants, not Hydra:
+
+- node input: 22;
+- edge input: 8;
+- output labels: 10.
+
+`complete_mp_params()` injects these values and rejects incompatible old
+or user-supplied values. Old checkpoints that contain the correct dimensions
+remain loadable.
+
+The initial `MixConv` projects node and bond features, aggregates neighbour/bond
+messages, and applies a linear transformation. `self_contribution` optionally
+adds the central atom's projected features as a parameter-free residual:
+
+```text
+node_output = transformed_neighbour_messages + projected_self
+```
+
+It is **false by default** to reproduce existing checkpoints and results. A
+model trained with it enabled is a different architecture and must not be mixed
+with old reported results.
+
+Subsequent GIN layers do not consume edge attributes. Graph readout is
+`global_add_pool`; changing pooling changes both model behavior and the CAM
+derivation.
+
+## Classification contract
+
+- Training loss: `BCEWithLogitsLoss`.
+- Binary decision: inclusive probability 0.5, implemented as `logit >= 0`.
+- Thresholded macro metrics: accuracy, F1, precision, recall.
+- Raw-logit macro metrics: AUROC, average precision.
+- Current `val/f1` drives checkpointing, early stopping, and Optuna.
+- `ReduceLROnPlateau` monitors epoch-level `val/loss` in `min` mode; its
+  patience is shorter than early stopping so a reduction can take effect.
+
+Prediction loaders are ordered train, validation, test. `eval.PREDICTION_STAGES`
+maps them to `train`, `val`, `test`. Prediction rows—not dictionaries—preserve
+duplicate SMILES.
+
+## CAM conservation contract
+
+For one graph:
+
+```text
+node_importance = node_embedding @ output_weight.T + output_bias / num_nodes
+sum(node_importance over nodes) = graph logits
+```
+
+This identity depends on sum pooling and a linear output layer. Tests must fail
+if a model change breaks it.
+
+`cam()` accepts exactly one graph, temporarily uses evaluation mode, restores
+the model's original device/training state, and returns CPU importances. The
+uniform bias allocation is conservation bookkeeping, not atom-specific
+evidence.
+
+## Ownership boundaries
+
+- `datamodule`: parsing, tensors, masks, split loaders.
+- `modules`: neural architecture, loss, Lightning metrics, optimizer.
+- `explain`: CAM mathematics and metric scoring only.
+- `train.py`: training orchestration.
+- `eval.py`: test orchestration and prediction CSV export.
+- `notebooks`: dashboards, Markdown reports, image export, and exploratory best
+  checkpoint selection.
+- `utils`: Hydra construction, logging, config display, and Optuna-safe task
+  finalization.
+
+Keep graph perturbation policy outside explanation scorers: deletion, zeroing,
+and replacement answer different questions.

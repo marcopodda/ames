@@ -20,7 +20,7 @@ def make_model(*, scheduler=False):
             "dim_output": 10,
         },
         opt_params={"lr": 1e-3},
-        sched_params={"mode": "max"} if scheduler else None,
+        sched_params={"mode": "min"} if scheduler else None,
     )
 
 
@@ -98,10 +98,10 @@ def test_predict_step_returns_serializable_rows():
     assert all(value in (0, 1) for row in rows for value in row[1:])
 
 
-def test_scheduler_monitors_current_validation_f1():
+def test_scheduler_monitors_validation_loss():
     configuration = make_model(scheduler=True).configure_optimizers()
 
-    assert configuration["lr_scheduler"]["monitor"] == "val/f1"
+    assert configuration["lr_scheduler"]["monitor"] == "val/loss"
 
 
 def test_lightning_training_and_validation_contract():

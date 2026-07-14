@@ -11,6 +11,10 @@ Treat this file as the durable map for work in this checkout. Re-read the
 relevant source before changing behavior: the repository is small and active,
 and parts of the explanation pipeline may be work in progress.
 
+For non-trivial work, refresh the relevant focused guide under `docs/` using
+`docs/README.md` as the router. Those guides preserve architecture, workflow,
+methodology, and decision context that should not be reconstructed from memory.
+
 ## Working-tree safety
 
 - The checkout may contain user-authored, uncommitted research work. Inspect
@@ -118,6 +122,7 @@ notebooks/
   smooth.ipynb            scratch investigation of smoothing
 logs/                      ignored Hydra/Lightning outputs and checkpoints
 tests/                     lightweight pytest public-contract checks
+docs/                      durable architecture, workflow, and methodology guides
 ```
 
 ## Data contract and preprocessing
@@ -191,9 +196,9 @@ Graph embeddings use sum pooling, which is essential to the CAM decomposition.
 sigmoid threshold, implemented once as `classify_logits(logits) -> logits >=
 0`. TorchMetrics computes macro multilabel accuracy, F1, precision, and recall
 from thresholded predictions, plus macro AUROC and average precision from raw
-logits. Current-epoch `val/f1` directly drives checkpointing, early stopping,
-ReduceLROnPlateau, and Optuna. If metric semantics or naming changes, update all
-four consumers together.
+logits. Current-epoch `val/f1` drives checkpointing, early stopping, and Optuna;
+ReduceLROnPlateau monitors epoch-level `val/loss` in `min` mode. If metric
+semantics or naming changes, update the relevant consumers together.
 
 The default model assumes 22 node features, 8 edge features, two GIN layers, a
 64-wide embedding, and 10 outputs. The default optimizer is Adam at `5e-3`.
@@ -400,7 +405,7 @@ File-placement rules for all future changes:
 
 Two implementation details deserve special attention. `MolDataset` currently
 reads `settings.DATA_DIR` directly rather than `cfg.paths.data_dir`, and
-the notebook `load_latest_checkpoint()` reads `settings.LOG_DIR`; config overrides to
+the notebook `load_best_checkpoint()` reads `settings.LOG_DIR`; config overrides to
 `paths.data_dir` or `paths.log_dir` alone therefore do not redirect those code
 paths. Prefer keeping environment variables and their corresponding config
 values aligned until these dependencies are unified.
@@ -447,9 +452,9 @@ highest-value missing workflow improvement.
   behavior synchronized with their tested source/config contracts.
 - Data preprocessing is cache-sensitive and relies on a manually bumped cache
   version rather than a schema/code fingerprint.
-- `notebooks.runtime.load_latest_checkpoint()` chooses the most recently modified epoch
-  checkpoint, which is convenient for exploration but not necessarily the best
-  validation checkpoint.
+- `notebooks.runtime.load_best_checkpoint()` chooses the highest recorded
+  validation score among regular runs. Use explicit checkpoints when score
+  semantics differ across runs.
 - Core dimensions and label order are source-owned contracts shared with
   metrics and plotting. `Model` validates them; change the remaining consumers
   together.

@@ -1,18 +1,32 @@
 from pathlib import Path
 
+import torch
 from torch_geometric.data import Batch
 
 from ames import settings
 from ames.modules.model import Model
 
 
-def load_latest_checkpoint(log_dir: str | Path = settings.LOG_DIR) -> Model:
-    """Load the most recently modified training checkpoint for exploration."""
+def checkpoint_score(path: Path) -> float:
+    """Read Lightning's recorded model-selection score from a checkpoint."""
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+    scores = [
+        state["best_model_score"]
+        for state in checkpoint.get("callbacks", {}).values()
+        if state.get("best_model_score") is not None
+    ]
+    if len(scores) != 1:
+        raise ValueError(f"expected one model-selection score in {path}, found {len(scores)}")
+    return float(scores[0])
+
+
+def load_best_checkpoint(log_dir: str | Path = settings.LOG_DIR) -> Model:
+    """Load the regular-run checkpoint with the highest validation score."""
     root = Path(log_dir) / "train" / "runs"
     checkpoints = list(root.glob("*/checkpoints/epoch*.ckpt"))
     if not checkpoints:
         raise FileNotFoundError(f"no training checkpoints found under {root}")
-    checkpoint = max(checkpoints, key=lambda path: path.stat().st_mtime)
+    checkpoint = max(checkpoints, key=lambda path: (checkpoint_score(path), path.stat().st_mtime))
     return Model.load_from_checkpoint(checkpoint, weights_only=False)
 
 

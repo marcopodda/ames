@@ -8,7 +8,7 @@ mp_params:
 opt_params:
   lr: 5e-3
 sched_params:
-  mode: max
+  mode: min
   factor: 0.5
   patience: 3
   min_lr: 1e-6

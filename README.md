@@ -4,6 +4,9 @@ This project trains a graph neural network on the AMES dataset to predict ten
 functional-group labels and evaluate node-level class activation maps (CAMs)
 against SMARTS-derived atom masks.
 
+Maintainers and returning contributors should use [docs/README.md](docs/README.md)
+as the index for architecture, workflow, methodology, and decision context.
+
 The stack is Python 3.13, PyTorch, PyTorch Geometric, Lightning, Hydra, RDKit,
 TorchMetrics, and scikit-learn. Training works on CPU or CUDA; the default
 trainer selects an available accelerator automatically.
@@ -88,8 +91,8 @@ Run the default configuration:
 
 The defaults use CSV logging, seed `1234`, automatic accelerator selection, a
 maximum of 30 epochs, checkpointing, early stopping, and a plateau scheduler.
-Checkpointing, scheduling, early stopping, and tuning all monitor the current
-macro `val/f1`.
+Checkpointing, early stopping, and tuning monitor current macro `val/f1`; the
+learning-rate scheduler monitors the smoother epoch-level `val/loss`.
 
 The initial message-passing layer can optionally retain each atom's own
 projected features through a residual contribution. It is disabled by default
@@ -257,10 +260,10 @@ diagnostic reports, and PNG/SVG exports. Molecule exports use a consistent 8:9
 canvas so two fit side by side on a 16:9 slide; dataset summaries use 16:9.
 Prefer SVG for presentation software when PNG text appears blurry.
 
-`notebooks.runtime.load_latest_checkpoint()` is convenient for exploration but
-loads the most recently modified epoch checkpoint, not necessarily the best
-checkpoint by validation F1. Use an explicit checkpoint for reproducible
-analysis.
+`notebooks.runtime.load_best_checkpoint()` selects the highest recorded
+validation score among regular training runs. Use an explicit checkpoint for
+fully reproducible analysis, especially when comparing runs created under
+different metric definitions.
 
 In headless environments, Matplotlib may warn that its default cache directory
 is unwritable. Point it to a temporary writable directory before starting
