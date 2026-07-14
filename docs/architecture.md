@@ -105,17 +105,19 @@ duplicate SMILES.
 For one graph:
 
 ```text
-node_importance = node_embedding @ output_weight.T + output_bias / num_nodes
-sum(node_importance over nodes) = graph logits
+atom_evidence = node_embedding @ output_weight.T
+sum(atom_evidence over nodes) + output_bias = graph logits
 ```
 
 This identity depends on sum pooling and a linear output layer. Tests must fail
 if a model change breaks it.
 
 `cam()` accepts exactly one graph, temporarily uses evaluation mode, restores
-the model's original device/training state, and returns CPU importances. The
-uniform bias allocation is conservation bookkeeping, not atom-specific
-evidence.
+the model's original device/training state, and returns CPU atom evidence plus
+the separate output bias and logits. Bias separation is the default because a
+class-level baseline is not atom-specific evidence. Set `distribute_bias=True`
+to reproduce the legacy uniform allocation; in that mode the node values alone
+sum to the logits.
 
 ## Ownership boundaries
 

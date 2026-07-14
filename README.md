@@ -226,6 +226,9 @@ per-class results should be inspected alongside it.
 Explanation plausibility compares CAM importances with SMARTS-derived atom
 masks:
 
+- atom importances exclude the class-level output bias by default; use
+  `cam(..., distribute_bias=True)` only to reproduce the legacy uniform bias
+  allocation;
 - ROC-AUC and average precision use raw CAM values; they are not min-max
   normalized;
 - hard-mask metrics select exactly as many atoms as are positive in the
@@ -242,8 +245,10 @@ SMARTS audit, not automatic evidence that either the label or model is wrong.
 
 ## Notebooks and visual reports
 
-Start Jupyter from the repository root so the `notebooks` helper package is
-importable:
+The maintained notebooks locate the repository root and add it to their import
+path, so they work when an IDE starts the kernel in either the repository root
+or `notebooks/`. Starting Jupyter from the repository root is still the clearest
+default:
 
 ```bash
 .venv/bin/jupyter lab

@@ -3,8 +3,13 @@ import torch
 from ames.modules.conv import classify_logits
 
 
-def cam(model, batch, index=None, device=None):
-    """Compute per-node class contributions for one graph without lasting state changes."""
+def cam(model, batch, index=None, device=None, *, distribute_bias=False):
+    """Compute per-node class evidence for one graph without lasting state changes.
+
+    By default, the class-level output bias is returned separately instead of
+    being presented as atom evidence. Set ``distribute_bias=True`` to reproduce
+    the legacy, exactly summing node contributions.
+    """
     if batch.num_graphs != 1:
         raise ValueError("cam expects a batch containing exactly one graph")
     original_device = next(model.parameters()).device
@@ -31,7 +36,9 @@ def cam(model, batch, index=None, device=None):
                 embeddings=embeddings,
                 weights=net.out.weight,
                 bias=net.out.bias,
+                distribute_bias=distribute_bias,
             ).cpu()
+            bias = net.out.bias.detach().cpu()
     finally:
         model.to(original_device).train(was_training)
 
@@ -40,13 +47,17 @@ def cam(model, batch, index=None, device=None):
         "true": true,
         "pred": pred,
         "imp": importances,
+        "bias": bias,
+        "logits": logits[0].detach().cpu(),
     }
     if index is not None:
         results["index"] = index
     return results
 
 
-def compute_importances(embeddings, weights, bias):
-    """Distribute a sum-pooled linear logit exactly across graph nodes."""
-    num_nodes = embeddings.size(0)
-    return embeddings @ weights.t() + (bias / num_nodes)
+def compute_importances(embeddings, weights, bias, *, distribute_bias=False):
+    """Compute atom evidence, optionally distributing output bias over atoms."""
+    importances = embeddings @ weights.t()
+    if distribute_bias:
+        importances = importances + bias / embeddings.size(0)
+    return importances

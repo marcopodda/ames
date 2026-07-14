@@ -102,7 +102,9 @@ Prediction must not overwrite metrics or collapse duplicate SMILES.
 
 ## Notebook workflow
 
-Launch Jupyter from the repository root:
+The maintained notebooks bootstrap the repository root onto `sys.path`, so IDE
+kernels may use either the repository root or `notebooks/` as their working
+directory. Launching from the repository root remains the clearest default:
 
 ```bash
 export MPLCONFIGDIR=/tmp/matplotlib  # useful in restricted/headless systems

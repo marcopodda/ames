@@ -26,6 +26,10 @@ methodology, and decision context that should not be reconstructed from memory.
 - Notebooks are research surfaces and produce noisy diffs. Prefer changing
   library code under `src/ames/`; edit a notebook only when the task concerns
   the experiment itself.
+- Maintained notebook import cells locate `pyproject.toml` in the current path
+  or its parents and prepend that project root to `sys.path`. Preserve this
+  bootstrap so IDE kernels started inside `notebooks/` can import the local
+  helper package.
 - A small public-contract test suite lives under `tests/`. Keep validation
   explicit and proportionate to the change, and extend the suite alongside new
   behavior or bug fixes.
@@ -220,15 +224,17 @@ Lightning lifecycle details worth preserving:
 The explanation path relies on the model's sum pooling and final linear layer.
 `cam()` temporarily switches the model to evaluation mode without leaving its
 device or training state changed. It gets pre-pooling node embeddings and
-computes per-node, per-class
-partial logits as:
+computes per-node, per-class atom evidence as:
 
 ```text
-importance = node_embedding @ output_weight.T + output_bias / num_nodes
+importance = node_embedding @ output_weight.T
 ```
 
-Summing these importances over nodes reconstructs the graph logits. Preserve
-that identity when changing pooling, output heads, or attribution code. `cam()`
+The output bias is returned separately, and `importance.sum(0) + bias`
+reconstructs the graph logits. Bias separation is enabled by default because
+the class baseline is not atom-specific evidence; pass `distribute_bias=True`
+to reproduce the legacy uniform allocation. Preserve the reconstruction
+identity when changing pooling, output heads, or attribution code. `cam()`
 currently assumes a single graph batch (`batch.y[0]`, `batch.smiles[0]`). Use
 `batch_graph(dataset, index)` from `notebooks.runtime` for notebook-style calls.
 

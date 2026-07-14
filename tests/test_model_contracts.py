@@ -139,7 +139,9 @@ def test_node_importances_reconstruct_sum_pooled_logits():
     importances = compute_importances(embeddings, weights, bias)
 
     expected_logits = embeddings.sum(dim=0) @ weights.t() + bias
-    torch.testing.assert_close(importances.sum(dim=0), expected_logits)
+    torch.testing.assert_close(importances.sum(dim=0) + bias, expected_logits)
+    distributed = compute_importances(embeddings, weights, bias, distribute_bias=True)
+    torch.testing.assert_close(distributed.sum(dim=0), expected_logits)
 
 
 def test_cam_preserves_model_state_and_returns_portable_results():
@@ -156,4 +158,5 @@ def test_cam_preserves_model_state_and_returns_portable_results():
     assert next(model.parameters()).device.type == "cpu"
     assert results["index"] == 7
     assert results["imp"].device.type == "cpu"
-    torch.testing.assert_close(results["imp"].sum(dim=0), expected_logits[0])
+    torch.testing.assert_close(results["imp"].sum(dim=0) + results["bias"], expected_logits[0])
+    torch.testing.assert_close(results["logits"], expected_logits[0])

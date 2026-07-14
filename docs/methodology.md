@@ -52,8 +52,9 @@ Plausibility conventions:
 - An absent reference class has no atom-localization task; its metrics are
   `NaN` and excluded from macro aggregation.
 - An all-positive reference has undefined ROC-AUC.
-- Uniformly distributed output bias does not change within-class ranking, but
-  can affect cross-class displayed magnitude.
+- CAM separates the output bias from atom evidence by default. The optional
+  legacy uniform allocation does not change within-class ranking, but can
+  affect cross-class displayed magnitude.
 - Positive-only rings show supporting evidence; an unhighlighted atom may still
   have a strong negative contribution.
 

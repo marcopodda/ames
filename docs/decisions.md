@@ -73,8 +73,9 @@ When corrected patterns arrive:
 - Feature vocabularies intentionally fail on unsupported chemistry.
 - SMARTS plausibility is conditional on a non-empty reference mask; coverage
   must accompany it.
-- CAM bias is uniformly allocated for conservation and is not chemical
-  evidence.
+- CAM bias is separated from atom evidence by default because it is a
+  class-level baseline, not chemical evidence. Legacy uniform allocation is
+  available with `distribute_bias=True`.
 - Notebook exports depend on local browser/PDF/SVG tooling.
 
 ## Updating this documentation

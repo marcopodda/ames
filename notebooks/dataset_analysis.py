@@ -17,7 +17,7 @@ from ames.explain.metrics import PLAUSIBILITY_METRICS, plausibility_metrics
 from notebooks.explanation import METRIC_LABELS, PALETTE, html_to_png, html_to_svg
 
 
-def evaluate_dataset(model, dataset, *, batch_size=128, device="cpu"):
+def evaluate_dataset(model, dataset, *, batch_size=128, device="cpu", distribute_bias=False):
     """Evaluate classification and CAM plausibility with one model pass per batch.
 
     Localization metrics are averaged over molecule/class pairs with a non-empty
@@ -37,10 +37,11 @@ def evaluate_dataset(model, dataset, *, batch_size=128, device="cpu"):
             batch = batch.to(device)
             net = model.mpnet
             embeddings = net.get_node_embeddings(batch.x, batch.edge_index, batch.edge_attr)
-            counts = torch.bincount(batch.batch)
-            # Split the output bias across each graph's atoms so CAM sums to its logits.
-            importances = embeddings @ net.out.weight.t() + net.out.bias / counts[batch.batch, None]
-            logits = global_add_pool(importances, batch.batch)
+            importances = embeddings @ net.out.weight.t()
+            logits = global_add_pool(importances, batch.batch) + net.out.bias
+            if distribute_bias:
+                counts = torch.bincount(batch.batch)
+                importances = importances + net.out.bias / counts[batch.batch, None]
 
             targets.append(batch.y.detach().cpu().numpy())
             predictions.append(classify_logits(logits).int().cpu().numpy())
