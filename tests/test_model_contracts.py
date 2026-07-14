@@ -1,0 +1,144 @@
+import pytest
+import torch
+from lightning import Trainer
+from torch_geometric.data import Batch
+from torch_geometric.loader import DataLoader
+
+from ames.datamodule.features import from_smiles
+from ames.explain.cam import cam, compute_importances
+from ames.modules.conv import classify_logits
+from ames.modules.model import Model, build_metrics, complete_mp_params
+
+
+def make_model(*, scheduler=False):
+    return Model(
+        mp_params={
+            "num_layers": 2,
+            "dim_nodes": 22,
+            "dim_edges": 8,
+            "dim_embedding": 16,
+            "dim_output": 10,
+        },
+        opt_params={"lr": 1e-3},
+        sched_params={"mode": "max"} if scheduler else None,
+    )
+
+
+def test_model_returns_one_logit_per_graph_and_label():
+    batch = Batch.from_data_list([from_smiles("CCO"), from_smiles("c1ccccc1")])
+    model = make_model()
+
+    logits = model(batch)
+
+    assert logits.shape == (2, 10)
+    assert torch.isfinite(logits).all()
+
+
+def test_structural_dimensions_are_canonical_and_checkpoint_compatible():
+    assert complete_mp_params({"num_layers": 2, "dim_embedding": 16}) == {
+        "num_layers": 2,
+        "dim_embedding": 16,
+        "dim_nodes": 22,
+        "dim_edges": 8,
+        "dim_output": 10,
+    }
+    with pytest.raises(ValueError, match="structural model dimensions"):
+        complete_mp_params({"dim_output": 9})
+
+
+def test_model_loss_is_finite_and_backpropagates():
+    batch = Batch.from_data_list([from_smiles("CCO"), from_smiles("c1ccccc1")])
+    model = make_model()
+    targets = torch.zeros((2, 10))
+
+    loss = model.criterion(model(batch), targets)
+    loss.backward()
+
+    assert torch.isfinite(loss)
+    assert all(parameter.grad is not None for parameter in model.parameters())
+
+
+def test_classification_metrics_are_explicitly_macro_averaged():
+    metrics, ranking_metrics = build_metrics("val", 10)
+
+    assert all(metric.average == "macro" for metric in metrics.values())
+    assert all(metric.average == "macro" for metric in ranking_metrics.values())
+    assert set(ranking_metrics.keys()) == {"val/ap", "val/auroc"}
+
+
+def test_prediction_threshold_is_inclusive_at_half_probability():
+    logits = torch.tensor([-1e-6, 0.0, 1e-6])
+
+    assert classify_logits(logits).tolist() == [False, True, True]
+
+
+def test_predict_step_returns_serializable_rows():
+    batch = Batch.from_data_list([from_smiles("CCO"), from_smiles("c1ccccc1")])
+    model = make_model()
+
+    rows = model.predict_step(batch, batch_idx=0, dataloader_idx=0)
+
+    assert [row[0] for row in rows] == ["CCO", "c1ccccc1"]
+    assert all(len(row) == 11 for row in rows)
+    assert all(value in (0, 1) for row in rows for value in row[1:])
+
+
+def test_scheduler_monitors_current_validation_f1():
+    configuration = make_model(scheduler=True).configure_optimizers()
+
+    assert configuration["lr_scheduler"]["monitor"] == "val/f1"
+
+
+def test_lightning_training_and_validation_contract():
+    graphs = []
+    for smiles, target in (("CCO", 0.0), ("CCN", 1.0)):
+        graph = from_smiles(smiles)
+        graph.smiles = smiles
+        graph.y = torch.full((1, 10), target)
+        graphs.append(graph)
+
+    loader = DataLoader(graphs, batch_size=2)
+    model = make_model(scheduler=True)
+    trainer = Trainer(
+        max_epochs=1,
+        accelerator="cpu",
+        devices=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        num_sanity_val_steps=0,
+    )
+
+    trainer.fit(model, train_dataloaders=loader, val_dataloaders=loader)
+
+    assert {"val/f1", "val/auroc", "val/ap"} <= set(trainer.callback_metrics)
+    assert all(torch.isfinite(trainer.callback_metrics[name]) for name in ("val/f1", "val/auroc", "val/ap"))
+
+
+def test_node_importances_reconstruct_sum_pooled_logits():
+    embeddings = torch.tensor([[1.0, 2.0], [-1.0, 3.0], [0.5, -2.0]])
+    weights = torch.tensor([[2.0, -1.0], [0.5, 3.0]])
+    bias = torch.tensor([0.25, -0.75])
+
+    importances = compute_importances(embeddings, weights, bias)
+
+    expected_logits = embeddings.sum(dim=0) @ weights.t() + bias
+    torch.testing.assert_close(importances.sum(dim=0), expected_logits)
+
+
+def test_cam_preserves_model_state_and_returns_portable_results():
+    graph = from_smiles("CCO")
+    graph.y = torch.zeros((1, 10))
+    batch = Batch.from_data_list([graph])
+    model = make_model()
+    model.train()
+
+    expected_logits = model(batch).detach()
+    results = cam(model, batch, index=7)
+
+    assert model.training
+    assert next(model.parameters()).device.type == "cpu"
+    assert results["index"] == 7
+    assert results["imp"].device.type == "cpu"
+    torch.testing.assert_close(results["imp"].sum(dim=0), expected_logits[0])

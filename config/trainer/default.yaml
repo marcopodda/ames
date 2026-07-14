@@ -2,10 +2,10 @@ _target_: lightning.pytorch.trainer.Trainer
 
 default_root_dir: ${paths.output_dir}
 
-min_epochs: 1 # prevents early stopping
+min_epochs: 1
 max_epochs: 30
 
-accelerator: cpu
+accelerator: auto
 devices: 1
 
 # perform a validation loop every N training epochs
@@ -13,6 +13,6 @@ check_val_every_n_epoch: 1
 
 log_every_n_steps: 10
 
-# set True to to ensure deterministic results
-# makes training slower but gives more reproducibility than just setting seeds
+# A fixed seed provides reproducible initialization and data order. Strictly
+# deterministic kernels remain optional because they can reduce performance.
 deterministic: false

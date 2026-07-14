@@ -1,7 +1,6 @@
 defaults:
   - default
 
-# mixed precision for extra speed-up
 precision: 16-mixed
 
 accelerator: gpu

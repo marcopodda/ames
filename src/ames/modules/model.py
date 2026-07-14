@@ -1,24 +1,52 @@
-from pathlib import Path
 import lightning as L
 import torch
-import pandas as pd
-from hydra.core.hydra_config import HydraConfig
 from torch import nn
-from torchmetrics import MaxMetric, MeanMetric, Accuracy, F1Score, Precision, Recall, MetricCollection
+from torchmetrics import (
+    AUROC,
+    Accuracy,
+    AveragePrecision,
+    F1Score,
+    MetricCollection,
+    Precision,
+    Recall,
+)
 
-from .conv import MPNetwork
-from ames.datamodule.utils import COLNAMES
+from ames import settings
+from ames.datamodule.features import NUM_EDGE_FEATURES, NUM_NODE_FEATURES
+
+from .conv import MPNetwork, classify_logits
+
+STRUCTURAL_DIMENSIONS = {
+    "dim_nodes": NUM_NODE_FEATURES,
+    "dim_edges": NUM_EDGE_FEATURES,
+    "dim_output": settings.NUM_LABELS,
+}
 
 
-def build_metrics_dict(stage):
-    return MetricCollection(
-        {
-            f"{stage}/acc": Accuracy(task="multilabel", num_labels=10),
-            f"{stage}/f1": F1Score(task="multilabel", num_labels=10),
-            f"{stage}/prec": Precision(task="multilabel", num_labels=10),
-            f"{stage}/rec": Recall(task="multilabel", num_labels=10),
-        }
-    )
+def complete_mp_params(mp_params: dict) -> dict:
+    """Add fixed graph dimensions and reject incompatible checkpoint/config values."""
+    incompatible = {}
+    for name, expected in STRUCTURAL_DIMENSIONS.items():
+        value = mp_params.get(name, expected)
+        if value != expected:
+            incompatible[name] = value
+    if incompatible:
+        raise ValueError(f"incompatible structural model dimensions: {incompatible}")
+    return {**mp_params, **STRUCTURAL_DIMENSIONS}
+
+
+def build_metrics(stage: str, num_labels: int) -> tuple[MetricCollection, MetricCollection]:
+    classification = MetricCollection({
+        f"{stage}/acc": Accuracy(task="multilabel", num_labels=num_labels, average="macro"),
+        f"{stage}/f1": F1Score(task="multilabel", num_labels=num_labels, average="macro"),
+        f"{stage}/prec": Precision(task="multilabel", num_labels=num_labels, average="macro"),
+        f"{stage}/rec": Recall(task="multilabel", num_labels=num_labels, average="macro"),
+    })
+    ranking = MetricCollection({
+        f"{stage}/ap": AveragePrecision(task="multilabel", num_labels=num_labels, average="macro"),
+        f"{stage}/auroc": AUROC(task="multilabel", num_labels=num_labels, average="macro"),
+    })
+    return classification, ranking
 
 
 class Model(L.LightningModule):
@@ -27,104 +55,72 @@ class Model(L.LightningModule):
         mp_params: dict,
         opt_params: dict,
         sched_params: dict | None,
-    ):
+    ) -> None:
         super().__init__()
-        self.mp_params = mp_params
+        self.mp_params = complete_mp_params(mp_params)
         self.opt_params = opt_params
         self.sched_params = sched_params
-        self.mpnet = MPNetwork(**mp_params)
+        self.mpnet = MPNetwork(**self.mp_params)
         self.criterion = nn.BCEWithLogitsLoss()
         self.save_hyperparameters()
 
-        self.train_loss = MeanMetric()
-        self.val_loss = MeanMetric()
-        self.test_loss = MeanMetric()
-
-        self.train_metrics = build_metrics_dict(stage="train")
-        self.val_metrics = build_metrics_dict(stage="val")
-        self.test_metrics = build_metrics_dict(stage="test")
-        self.best_metric = MaxMetric()
-
-        self.predictions = {"train": {}, "val": {}, "test": {}}
+        num_labels = self.mp_params["dim_output"]
+        for stage in ("train", "val", "test"):
+            metrics, ranking_metrics = build_metrics(stage, num_labels)
+            setattr(self, f"{stage}_metrics", metrics)
+            setattr(self, f"{stage}_ranking_metrics", ranking_metrics)
 
     def forward(self, data):
         return self.mpnet(data.x, data.edge_index, data.edge_attr, data.batch)
 
     def _shared_eval_step(self, data, stage="train"):
-        output = self(data)
-        loss = self.criterion(output, data.y)
+        logits = self(data)
+        loss = self.criterion(logits, data.y)
 
-        stage_loss = getattr(self, f"{stage}_loss")
-        stage_loss(loss)
-        self.log(f"{stage}/loss", stage_loss, on_step=True, on_epoch=False, prog_bar=True)
+        self.log(
+            f"{stage}/loss",
+            loss,
+            on_step=stage == "train",
+            on_epoch=True,
+            prog_bar=True,
+            batch_size=data.num_graphs,
+        )
 
-        preds = torch.sigmoid(output.detach()).round().int()
+        logits = logits.detach()
+        predictions = classify_logits(logits)
+        targets = data.y.int()
         metrics = getattr(self, f"{stage}_metrics")
-        results = metrics(preds, data.y)
-        self._log_metrics(results)
+        metrics.update(predictions, targets)
+        self.log_dict(metrics, on_step=False, on_epoch=True, prog_bar=True)
+        ranking_metrics = getattr(self, f"{stage}_ranking_metrics")
+        ranking_metrics.update(logits, targets)
+        self.log_dict(ranking_metrics, on_step=False, on_epoch=True)
 
         return loss
-
-    def _log_metrics(self, metrics):
-        # bs = self.trainer.datamodule.dataloader_params["batch_size"]  # type: ignore
-        self.log_dict(metrics, on_step=False, on_epoch=True, prog_bar=True)  # , batch_size=bs)
-
-    def on_train_start(self) -> None:
-        """Lightning hook that is called when training begins."""
-        # by default lightning executes validation step sanity checks before training starts,
-        # so it's worth to make sure validation metrics don't store results from these checks
-        self.best_metric.reset()
 
     def training_step(self, data, batch_idx):
         loss = self._shared_eval_step(data, stage="train")
         return loss
 
-    def on_train_epoch_end(self):
-        self.train_metrics.reset()
-
     def validation_step(self, data, batch_idx):
         loss = self._shared_eval_step(data, stage="val")
         return loss
-
-    def on_validation_epoch_end(self) -> None:
-        "Lightning hook that is called when a validation epoch ends."
-        metrics = self.val_metrics.compute()  # get current
-        # print(metrics)
-        self.best_metric(metrics["val/f1"])  # update best so far
-        # log `val_acc_best` as a value through `.compute()` method, instead of as a metric object
-        # otherwise metric would be reset by lightning after each epoch
-        best = self.best_metric.compute()
-        self.log("val/best_metric", best, on_step=False, on_epoch=True, sync_dist=True, prog_bar=True)
-        self.val_metrics.reset()
 
     def test_step(self, data, batch_idx):
         loss = self._shared_eval_step(data, stage="test")
         return loss
 
-    def on_test_epoch_end(self):
-        self.test_metrics.reset()
-
     def predict_step(self, data, batch_idx, dataloader_idx):
-        output = self(data)
-        preds = torch.sigmoid(output).round().int()
-
-        stage = list(self.predictions.keys())[dataloader_idx]
-        for s, p in zip(data.smiles, preds.cpu().numpy()):
-            self.predictions[stage][s] = p
-
-    def on_predict_end(self):
-        output_dir = Path(HydraConfig.get().runtime.output_dir)
-
-        for stage in self.predictions:
-            df = pd.DataFrame.from_dict(self.predictions[stage], orient="index")
-            df = df.reset_index()
-            df.columns = COLNAMES
-            df.to_csv(output_dir / "csv" / f"{stage}_predictions.csv", index=False)
+        predictions = classify_logits(self(data)).int().cpu().tolist()
+        return [
+            [smiles, *prediction]
+            for smiles, prediction in zip(data.smiles, predictions, strict=True)
+        ]
 
     def configure_optimizers(self):
-        optimizer = torch.optim.Adam(self.mpnet.parameters(), **self.opt_params)
+        optimizer = torch.optim.Adam(self.parameters(), **self.opt_params)
         if self.sched_params is not None:
             scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, **self.sched_params)
-            lr_scheduler = {"scheduler": scheduler, "monitor": "val/best_metric"}
+            lr_scheduler = {"scheduler": scheduler, "monitor": "val/f1"}
             return {"optimizer": optimizer, "lr_scheduler": lr_scheduler}
         return optimizer

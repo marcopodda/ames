@@ -1,0 +1,457 @@
+# Repository Guide for Coding Agents
+
+## Purpose and scope
+
+This repository trains and explains a graph neural network that predicts ten
+functional-group labels for molecules in the AMES dataset. The main stack is
+Python 3.13, PyTorch, PyTorch Geometric (PyG), Lightning, Hydra, RDKit, and
+TorchMetrics.
+
+Treat this file as the durable map for work in this checkout. Re-read the
+relevant source before changing behavior: the repository is small and active,
+and parts of the explanation pipeline may be work in progress.
+
+## Working-tree safety
+
+- The checkout may contain user-authored, uncommitted research work. Inspect
+  `git status --short` and the relevant diff before editing. Never discard,
+  overwrite, or broadly reformat unrelated changes.
+- Generated data under `data/ames/processed/` and experiment output under
+  `logs/` are ignored. Do not assume ignored files are reproducible or safe to
+  delete without checking.
+- Notebooks are research surfaces and produce noisy diffs. Prefer changing
+  library code under `src/ames/`; edit a notebook only when the task concerns
+  the experiment itself.
+- A small public-contract test suite lives under `tests/`. Keep validation
+  explicit and proportionate to the change, and extend the suite alongside new
+  behavior or bug fixes.
+
+## Environment and reliable commands
+
+The repository has a working in-repo virtual environment. Prefer its executables
+so commands use the locked environment:
+
+```bash
+.venv/bin/python --version
+.venv/bin/python -m compileall -q src
+.venv/bin/pytest
+.venv/bin/ruff check src
+.venv/bin/ames-train --cfg job trainer=cpu print_config=false
+```
+
+Dependency installation/update is managed by `uv`:
+
+```bash
+uv sync
+```
+
+The project defaults paths in `ames.settings`, so a `.env` file is not required
+when working from this checkout. Environment variables override the defaults:
+
+- `PROJECT_ROOT`: repository root; defaults to this checkout.
+- `DATA_DIR`: parent of the `ames/` dataset directory; defaults to `data/`.
+- `CONFIG_DIR`: Hydra config directory; defaults to `config/`.
+- `LOG_DIR`: run output root; defaults to `logs/`.
+
+These environment-backed paths are normalized with `Path.resolve()` when
+`ames.settings` is imported. With no overrides, `PROJECT_ROOT` is derived from
+the installed/imported `src/ames/settings.py` location, not from the shell's
+current directory. `DATA_DIR`, `CONFIG_DIR`, and `LOG_DIR` then default beneath
+that project root. If an override is relative, however, it is resolved against
+the process working directory at import time; prefer absolute overrides.
+
+In a restricted or headless environment, set `MPLCONFIGDIR` to a writable
+temporary directory before importing plotting code to avoid Matplotlib cache
+warnings, for example `MPLCONFIGDIR=/tmp/matplotlib`.
+
+The default training and evaluation configs use automatic accelerator selection.
+Use `trainer=cpu` for cheap checks or `trainer=gpu` to require CUDA mixed
+precision:
+
+```bash
+.venv/bin/ames-train trainer=cpu trainer.max_epochs=1 \
+  print_config=false logger=null
+.venv/bin/ames-eval trainer=cpu ckpt_path=/absolute/path/to/model.ckpt
+.venv/bin/ames-train tuner=optuna trainer=cpu
+```
+
+Hydra overrides use its normal `key=value` syntax. Runs go beneath
+`${LOG_DIR}/{train,eval}/{runs,multiruns}/...`. The distinction between the
+project root, process working directory, and run output directory is critical;
+see the dedicated path section below before adding file I/O.
+
+## Repository map
+
+```text
+src/ames/
+  settings.py             paths and ordered functional-group SMARTS definitions
+  train.py                Hydra/Lightning training entry point
+  eval.py                 checkpoint test + prediction entry point
+  datamodule/
+    dataset.py            CSV -> cached PyG InMemoryDataset
+    features.py           RDKit molecule -> node/edge graph features
+    masks.py              SMARTS-derived per-node explanation ground truth
+    datamodule.py          Lightning split setup and PyG data loaders
+  modules/
+    conv.py               MixConv and GIN-based MPNetwork
+    mlp.py                MLP used inside each GIN layer
+    model.py              Lightning module, metrics, optimizer, predictions
+  explain/
+    cam.py                node-level class activation contributions
+    metrics.py            explanation localization metrics
+  utils/
+    task.py                runtime display, task finalization, Optuna metric extraction
+    instantiate.py         strict Hydra callback/logger construction
+    hyperparameters.py     resolved experiment and parameter logging
+    config_display.py      Rich configuration tree
+    ranked_logger.py       distributed-rank-aware logging
+config/                    composable Hydra config groups
+data/ames/raw/             versioned train/validation/test CSV files
+data/ames/processed/       ignored PyG caches created by MolDataset
+notebooks/
+  explanation.py          molecule dashboards and PNG/SVG export
+  report.py               deterministic per-molecule Markdown reports
+  dataset_analysis.py     batched dataset analysis and its dashboard/export
+  runtime.py              exploratory checkpoint loading and single-graph batching
+  mol.ipynb               CAM exploration and qualitative evaluation
+  dataset_metrics.ipynb   dataset-wide classification/explanation summary
+  smooth.ipynb            scratch investigation of smoothing
+logs/                      ignored Hydra/Lightning outputs and checkpoints
+tests/                     lightweight pytest public-contract checks
+```
+
+## Data contract and preprocessing
+
+The versioned CSV schema is:
+
+```text
+smiles, halide, amine, carboxylic_esters, ketone, ether,
+carboxylic_acid, arene, carboxylic_amides, nitro, hydroxyl
+```
+
+Current split sizes are 5,078 train, 725 validation, and 1,452 test molecules
+(excluding headers). Labels are multilabel binary vectors of width 10.
+
+`MolDataset(partition)` expects exactly `train`, `validation`, or `test`. The
+datamodule passes Hydra's `${paths.data_dir}/ames` explicitly; direct dataset
+construction defaults to `settings.DATA_DIR / "ames"`. PyG maps each raw CSV to
+the versioned cache `processed/<partition>-v3.pt`. Each graph contains:
+
+- `x`: float node features, shape `[num_atoms, 22]`.
+- `edge_index`: directed edges in both directions, shape `[2, num_edges]`.
+- `edge_attr`: float bond features, shape `[num_edges, 8]`.
+- `y`: float multilabel target, shape `[1, 10]`.
+- `smiles`: original SMILES string.
+- `mask`: integer SMARTS membership per atom and class, shape
+  `[num_atoms, 10]`.
+
+Feature dimensions are not generic despite being exposed through dataset
+properties. `features.py` hard-codes supported atom categories and reshapes to
+22 features; unknown atomic numbers, chirality, hybridization, bond types, or
+stereo values raise through `list.index`. Changing feature maps requires
+rebuilding all processed datasets. Fixed node, edge, and output dimensions are
+injected and validated by `Model`; they are not Hydra experiment options.
+
+PyG caches do not inspect preprocessing code or SMARTS definitions. After
+changing `features.py`, `masks.py`, the ordered SMARTS mapping, or the CSV
+schema, bump `MolDataset.CACHE_VERSION`; PyG will then build a new cache without
+deleting the old one. Verify graph shapes and masks after a bump.
+
+Each CSV row is parsed into one RDKit molecule shared by graph featurization
+and SMARTS masking. Targets must be complete binary values, and all SMARTS
+patterns must compile at import time. `DataModule.setup(None)` initializes all
+splits; repeated setup calls reuse loaded in-memory datasets. Feature and label
+dimensions are schema constants and remain available before setup or in a
+test-only lifecycle.
+
+`settings.SMARTS_NAMES` is derived from dictionary insertion order. That order
+is a cross-cutting class-index contract shared by CSV columns, `y`, masks,
+network outputs, prediction CSV columns, legends, and explanation metrics.
+Never reorder or rename entries in isolation.
+
+## Model and training flow
+
+The forward path is:
+
+```text
+SMILES -> RDKit graph -> MixConv(node + bond features)
+       -> repeated GINConv(MLP) -> global_add_pool
+       -> Linear(embedding, 10) -> graph logits
+```
+
+`MixConv` first projects node and edge features, concatenates each source-node
+message with its edge embedding, sums incoming messages, then applies a final
+linear layer after ReLU. Subsequent GIN layers do not use edge attributes.
+Graph embeddings use sum pooling, which is essential to the CAM decomposition.
+
+`Model` uses `BCEWithLogitsLoss`; prediction uses the fixed, inclusive 0.5
+sigmoid threshold, implemented once as `classify_logits(logits) -> logits >=
+0`. TorchMetrics computes macro multilabel accuracy, F1, precision, and recall
+from thresholded predictions, plus macro AUROC and average precision from raw
+logits. Current-epoch `val/f1` directly drives checkpointing, early stopping,
+ReduceLROnPlateau, and Optuna. If metric semantics or naming changes, update all
+four consumers together.
+
+The default model assumes 22 node features, 8 edge features, two GIN layers, a
+64-wide embedding, and 10 outputs. The default optimizer is Adam at `5e-3`.
+Optuna searches learning rate and embedding width over 20 trials.
+
+Lightning lifecycle details worth preserving:
+
+- `DataModule.setup("fit")` creates train/validation; `setup("test")` creates
+  test; `setup("predict")` creates all three.
+- `predict_dataloader()` order must match `PREDICTION_STAGES` in `eval.py`:
+  train, validation, then test.
+- Predictions are stored as rows, so duplicate SMILES remain distinct.
+- `Model.predict_step()` only returns serializable rows; `eval.py` owns split
+  naming and writes them into `<hydra output>/csv/` after prediction.
+- Lightning owns the epoch reset lifecycle for logged TorchMetrics objects.
+
+## Explanation flow and invariants
+
+The explanation path relies on the model's sum pooling and final linear layer.
+`cam()` temporarily switches the model to evaluation mode without leaving its
+device or training state changed. It gets pre-pooling node embeddings and
+computes per-node, per-class
+partial logits as:
+
+```text
+importance = node_embedding @ output_weight.T + output_bias / num_nodes
+```
+
+Summing these importances over nodes reconstructs the graph logits. Preserve
+that identity when changing pooling, output heads, or attribution code. `cam()`
+currently assumes a single graph batch (`batch.y[0]`, `batch.smiles[0]`). Use
+`batch_graph(dataset, index)` from `notebooks.runtime` for notebook-style calls.
+
+Ground-truth explanation masks come from SMARTS matches, not learned labels.
+`GetSubstructMatches(..., uniquify=False)` is flattened into a set of atom
+indices, so a mask records membership, not match count.
+
+Explanation metrics are separated by what they validate:
+
+- `plausibility_metrics()` compares soft importances with SMARTS ground truth,
+  reporting ROC-AUC, average precision, top-k accuracy/F1/precision/recall/
+  Jaccard, and sparsity. It supports one label or macro multilabel evaluation.
+- `fidelity_metrics()` consumes probabilities already measured on original,
+  explanation-only, and complementary graphs. It reports sufficiency,
+  comprehensiveness, and their F1-style fidelity balance.
+- `faithfulness_correlation()` and `infidelity()` compare attributions with
+  caller-measured prediction drops under an explicit perturbation policy.
+- `explanation_stability()` compares explanations for equivalent nearby inputs.
+
+Keep graph perturbation outside the scorer: deleting nodes, masking features,
+or replacing inputs create different distributions and are not interchangeable.
+For plausibility, top-k selection is stable and always selects exactly `k`
+nodes. ROC-AUC is `nan` for a ground-truth column containing only one class;
+labels with no positive ground-truth atoms are not localization tasks, so every
+plausibility metric is `nan` for them and macro aggregation excludes them. This
+keeps ranking, accuracy, overlap, and sparsity metrics on the same active-label
+denominator; otherwise absent labels artificially produce perfect accuracy but
+zero F1/precision/recall/Jaccard. An all-positive mask still has undefined
+ROC-AUC. Do not replace undefined metrics with artificial perfect or zero scores.
+
+The explanation dashboard uses the same class order and a fixed ten-color
+palette. Each atom's
+outline is a segmented ring containing every positive class contribution;
+colour identifies the class and opacity encodes magnitude after one global
+normalization over the molecule's CAM matrix. Opacity ranges from 0.4 to 1.0 so
+minority contributions remain visible. The target and predicted class captions
+reuse the same canonical RGB colours. `render_explanation(results, metrics)`
+returns self-contained HTML with scoped responsive and print CSS; display it via
+`IPython.display.HTML` or embed it in a standalone report. UI text prefers Inter,
+then Cantarell, then DejaVu Sans through CSS fallback; SMILES use DejaVu Sans
+Mono. The optional metrics dictionary fills a dedicated plausibility card; omit
+it when no ground-truth mask is available. `export_explanation(results, metrics,
+output_path)` selects the format from the output suffix. PNG uses local headless
+Chrome at 3x density for an exact 2400x2700 8:9 image; SVG uses Chrome PDF plus
+`pdftocairo` to preserve vector text and shapes. Both are sized so two
+explanations fit side-by-side on a 16:9 slide.
+The canonical layered layout places the molecule above a two-column row holding
+the legend and metrics, independent of notebook or export viewport; keep export
+paths explicit in notebooks. RDKit SVG is embedded directly, so
+the dashboard has no Matplotlib, rasterization, or external `resvg` dependency.
+Negative contributions are intentionally omitted because they oppose the
+prediction and require a distinct visual channel.
+
+Ground-truth and model-prediction chips are a strict comparison-layout
+invariant: ground truth occupies the first explicit grid row and model
+prediction the second. Do not return them to a wrapping flex container or allow
+responsive CSS to place the groups side-by-side.
+
+`save_explanation_report(results, ground_truth, metrics, output_path,
+image_path=...)` writes a deterministic Markdown companion for each exported
+molecule. It records aggregate and per-class metrics, exact ground-truth/top-k
+atoms, positive-label/empty-mask inconsistencies, and high-AUROC/low-F1
+ranking-overlap discrepancies. Reports deliberately use rule-based evidence,
+not generated scientific prose; treat boundary warnings as prompts to inspect
+SMARTS annotations rather than automatic chemical conclusions. Adjacent
+top-k/reference mismatches should explicitly identify an incomplete SMARTS mask
+as the probable cause, while positive-label/empty-mask findings should identify
+SMARTS coverage failure and state that this alone does not invalidate the label
+or classifier prediction.
+
+`evaluate_dataset(model, dataset, batch_size=..., device=...)` is the efficient
+dataset-wide CAM path used by `notebooks/dataset_metrics.ipynb`. It computes node
+embeddings once per PyG batch, reconstructs graph logits by summing CAM values,
+and only then splits atom-level importances by molecule. Its per-class
+explanation-plausibility averages include molecule-class pairs with non-empty
+SMARTS masks; the accompanying coverage column is therefore required context.
+A low coverage value is evidence of a likely SMARTS annotation gap,
+not poor CAM explanation. In user-facing reports prefer "explanation
+plausibility" and "coverage" over the field-specific term "localization".
+Dataset tables label the positive ground-truth count as "Count" and the subset
+with a non-empty mask as "SMARTS match". Keep classification and explanation columns visually and
+semantically separate. `export_dataset_metrics(...)` produces an exact
+4800x2700 16:9 PNG at 3x density for slides. The dashboard states its averaging contract: summary
+classification F1 is macro across classes, table classification metrics are
+per class, and explanation rows average molecule-level metrics within a class.
+
+## Hydra configuration relationships
+
+- `config/train.yaml`: top-level train composition; defaults to CSV logging,
+  automatic accelerator selection, and seed 1234.
+- `config/eval.yaml`: requires `ckpt_path`; test is followed by prediction over
+  all splits.
+- `config/model/default.yaml`: tunable architecture, Adam settings, and plateau
+  scheduler; fixed input/output dimensions live in source contracts.
+- `config/datamodule/default.yaml`: batch size and worker settings.
+- `config/callbacks/default.yaml`: complete checkpoint, early-stopping, summary,
+  and progress-bar definitions monitoring current-epoch `val/f1`.
+- `config/trainer/default.yaml`: portable automatic accelerator selection;
+  `cpu.yaml` and `gpu.yaml` provide explicit overrides, with mixed precision on
+  GPU.
+- `config/tuner/optuna.yaml`: switches Hydra to multirun and maximizes the same
+  current validation metric.
+- `config/paths/default.yaml` and `config/hydra/default.yaml`: environment-backed
+  paths and timestamped output layout.
+
+Prefer a Hydra override over hard-coding experiment settings in Python. When
+adding a configurable component, add a `_target_` config and instantiate it in
+the same pattern as existing datamodule/model/callback/logger objects.
+
+### Project root, working directory, and output directory
+
+Do not use these paths interchangeably:
+
+| Concept | Value in a normal repo-root launch | Meaning and correct use |
+|---|---|---|
+| `settings.PROJECT_ROOT` / `paths.root_dir` | `/home/user/code/ames` | Stable source/project root. Use as the base for repository-owned resources. |
+| `HydraConfig.get().runtime.cwd` / `paths.work_dir` | `/home/user/code/ames` | Original directory from which the command was launched. It is not intrinsically the project root. |
+| `os.getcwd()` | `/home/user/code/ames` | Current process directory. In this project it remains the launch directory because Hydra does not chdir. |
+| `HydraConfig.get().runtime.output_dir` / `paths.output_dir` | `/home/user/code/ames/logs/train/runs/<timestamp>` | Unique directory for artifacts belonging to this job. |
+| `paths.log_dir` / `settings.LOG_DIR` | `/home/user/code/ames/logs` | Parent under which Hydra creates all train/eval run and sweep directories. |
+
+Both entry points use `@hydra.main(version_base="1.3", ...)`. The composed Hydra
+config explicitly sets `hydra.job.chdir: false`. Hydra creates
+`runtime.output_dir` but does
+**not** call `os.chdir(output_dir)`. Consequently:
+
+- `hydra.runtime.cwd` records the original launch directory.
+- `os.getcwd()` remains that launch directory during `train()`/`evaluate()`.
+- A bare relative `Path("file")`, `open("file")`, or third-party relative path
+  goes under the launch directory, **not** automatically under the project root
+  or run output directory.
+- Launching the installed `ames-train` command from another directory leaves
+  `PROJECT_ROOT` anchored to this source checkout by `settings.py`, but makes
+  `paths.work_dir` and bare relative paths point to that other directory.
+
+This project's run directory is explicitly absolute in normal use because
+`hydra.run.dir` and `hydra.sweep.dir` begin with `${paths.log_dir}`, and
+`settings.LOG_DIR` exports an absolute environment value before config
+composition. The layouts are:
+
+```text
+single run: ${LOG_DIR}/${task_name}/runs/YYYY-MM-DD_HH-MM-SS
+multirun:   ${LOG_DIR}/${task_name}/multiruns/YYYY-MM-DD_HH-MM-SS/${hydra.job.num}
+```
+
+Each job directory contains Hydra metadata in `.hydra/` and the job log
+(`train.log` or `eval.log`). Other configured artifact consumers are:
+
+- Lightning `Trainer.default_root_dir` -> `paths.output_dir`.
+- checkpoints -> `paths.output_dir/checkpoints/`.
+- CSV logger -> `paths.output_dir/csv/`.
+- TensorBoard logger -> `paths.output_dir/tensorboard/`.
+- prediction CSV export -> `HydraConfig.runtime.output_dir/csv/`.
+
+File-placement rules for all future changes:
+
+1. Put run-specific, generated artifacts (checkpoints, predictions, metrics,
+   plots, reports, temporary run products) under `cfg.paths.output_dir` or
+   `HydraConfig.get().runtime.output_dir`.
+2. Locate repository-owned resources relative to `settings.PROJECT_ROOT` or a
+   dedicated absolute config field rooted at `paths.root_dir`.
+3. Locate dataset inputs through `settings.DATA_DIR`/`paths.data_dir`, and Hydra
+   configs through `settings.CONFIG_DIR`. Do not derive either from the current
+   working directory.
+4. Use `paths.work_dir` only when launch-directory semantics are truly intended,
+   such as resolving a user-supplied relative CLI path. Make that policy
+   explicit; for a checkpoint override, prefer an absolute path.
+5. Never write generated artifacts with an unqualified relative path. It will
+   currently pollute the launch directory and would silently change behavior if
+   `hydra.job.chdir=True` were introduced later.
+6. Do not change `hydra.job.chdir` casually. Enabling it would redirect every
+   unresolved relative path to the per-job output directory and could break
+   code that accidentally depends on the current launch-directory behavior.
+
+Two implementation details deserve special attention. `MolDataset` currently
+reads `settings.DATA_DIR` directly rather than `cfg.paths.data_dir`, and
+the notebook `load_latest_checkpoint()` reads `settings.LOG_DIR`; config overrides to
+`paths.data_dir` or `paths.log_dir` alone therefore do not redirect those code
+paths. Prefer keeping environment variables and their corresponding config
+values aligned until these dependencies are unified.
+
+Official Hydra references for this contract are the
+[output/working-directory documentation](https://hydra.cc/docs/1.2/tutorials/basic/running_your_app/working_directory/),
+the [Hydra runtime configuration overview](https://hydra.cc/docs/1.3/configure_hydra/intro/),
+and the [1.2 working-directory behavior change](https://hydra.cc/docs/1.3/upgrades/1.1_to_1.2/changes_to_job_working_dir/).
+
+## Validation strategy
+
+Start with the cheapest relevant checks and expand when behavior changes:
+
+1. Inspect `git diff --check` and the focused diff.
+2. Run `.venv/bin/python -m compileall -q src`.
+3. Run `.venv/bin/pytest` for the public-contract suite, or a focused test file
+   while iterating.
+4. Run `.venv/bin/ruff check src tests`.
+5. Compose the affected Hydra job with `ames-train --cfg job ...` or
+   `ames-eval --cfg job ...`.
+6. For data changes, load all splits and assert keys, dimensions, label order,
+   and representative masks after deliberately rebuilding caches.
+7. For model changes, run a CPU forward/training batch and check logits are
+   `[batch_size, 10]`, loss is finite, and gradients reach the intended layers.
+8. For explanation changes, assert CAM logit reconstruction, plus
+   empty/full-mask, tied-importance, perturbation, and undefined-metric cases.
+9. Run a one-epoch CPU smoke train only when the change crosses the full
+   training path; full 30-epoch or Optuna runs are expensive and not default
+   validation.
+
+Avoid using the versioned train/validation/test splits as disposable fixtures.
+When adding tests, prefer tiny synthetic RDKit molecules/PyG graphs and temporary
+directories. A focused `tests/` suite for features, masks, model shapes,
+attribution conservation, metric edge cases, and prediction export is the
+highest-value missing workflow improvement.
+
+## Known sharp edges and maintenance priorities
+
+- The contract suite covers dataset caching and batching, Lightning lifecycle,
+  CAM conservation/state restoration, explanation metric edge cases, strict
+  Hydra utilities, and prediction export. Extend these focused tests whenever a
+  public invariant changes.
+- Keep README commands, metric semantics, cache guidance, and Hydra path
+  behavior synchronized with their tested source/config contracts.
+- Data preprocessing is cache-sensitive and relies on a manually bumped cache
+  version rather than a schema/code fingerprint.
+- `notebooks.runtime.load_latest_checkpoint()` chooses the most recently modified epoch
+  checkpoint, which is convenient for exploration but not necessarily the best
+  validation checkpoint.
+- Core dimensions and label order are source-owned contracts shared with
+  metrics and plotting. `Model` validates them; change the remaining consumers
+  together.
+
+When asked to improve reliability, prioritize small regression tests and
+explicit invariants before refactoring. When a metric or explanation looks
+surprising, verify the target quantity, threshold/tie behavior, class averaging,
+and cached mask provenance before adjusting the implementation.

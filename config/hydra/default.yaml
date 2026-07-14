@@ -17,3 +17,8 @@ job_logging:
     file:
       # Incorporates fix from https://github.com/facebookresearch/hydra/pull/2242
       filename: ${hydra.runtime.output_dir}/${task_name}.log
+
+# Hydra 1.2+ defaults to false; keep it explicit because relative paths must
+# remain anchored to the launch directory rather than the run output directory.
+job:
+  chdir: false

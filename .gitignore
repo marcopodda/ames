@@ -12,3 +12,6 @@ wheels/
 # Project directories
 data/ames/processed
 logs
+ogx
+exp
+notebooks/exports

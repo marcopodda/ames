@@ -1,13 +1,11 @@
 _target_: ames.modules.model.Model
 mp_params:
   num_layers: 2
-  dim_nodes: 22
-  dim_edges: 8
   dim_embedding: 64
-  dim_output: 10
 opt_params:
   lr: 5e-3
 sched_params:
   mode: max
   factor: 0.5
+  patience: 3
   min_lr: 1e-6

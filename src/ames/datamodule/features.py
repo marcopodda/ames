@@ -1,52 +1,47 @@
-from typing import Any
 import torch
+from rdkit import Chem
 from torch_geometric.data import Data
 
 
-x_map: dict[str, list[Any]] = {
-    "atomic_num": [6, 7, 8, 9, 15, 16, 17, 35, 53],
-    "chirality": ["CHI_UNSPECIFIED", "CHI_TETRAHEDRAL_CW", "CHI_TETRAHEDRAL_CCW"],
-    "hybridization": ["SP", "SP2", "SP3", "SP3D"],
-    "is_aromatic": [False, True],
-    "is_in_ring": [False, True],
+CATEGORICAL_VALUES: dict[str, tuple] = {
+    "atomic_num": (6, 7, 8, 9, 15, 16, 17, 35, 53),
+    "chirality": ("CHI_UNSPECIFIED", "CHI_TETRAHEDRAL_CW", "CHI_TETRAHEDRAL_CCW"),
+    "hybridization": ("SP", "SP2", "SP3", "SP3D"),
+    "bond_type": ("SINGLE", "DOUBLE", "TRIPLE", "AROMATIC"),
+    "stereo": ("STEREONONE", "STEREOZ", "STEREOE"),
 }
 
-e_map: dict[str, list[Any]] = {
-    "bond_type": ["SINGLE", "DOUBLE", "TRIPLE", "AROMATIC"],
-    "stereo": ["STEREONONE", "STEREOZ", "STEREOE"],
-    "is_conjugated": [False, True],
-}
+NUM_NODE_FEATURES = (
+    len(CATEGORICAL_VALUES["atomic_num"])
+    + len(CATEGORICAL_VALUES["chirality"])
+    + len(CATEGORICAL_VALUES["hybridization"])
+    + 6  # degree, charge, hydrogens, radicals, aromatic, ring
+)
+NUM_EDGE_FEATURES = (
+    len(CATEGORICAL_VALUES["bond_type"]) + len(CATEGORICAL_VALUES["stereo"]) + 1
+)
 
-all_maps = x_map | e_map
 
-
-def _onehot_encode(name, value):
-    values = all_maps[name]
+def _onehot_encode(name: str, value: object) -> list[int]:
+    values = CATEGORICAL_VALUES[name]
     onehot = [0] * len(values)
     onehot[values.index(value)] = 1
     return onehot
 
 
-def _clip(value, min_value=-3, max_value=3):
-    if value < min_value:
-        return min_value
-    if value > max_value:
-        return max_value
-    return value
+def _clip(value: int, minimum: int = -3, maximum: int = 3) -> int:
+    return max(minimum, min(value, maximum))
 
 
-def from_rdmol(mol: Any) -> Data:
+def from_rdmol(mol: Chem.Mol) -> Data:
     r"""Converts a :class:`rdkit.Chem.Mol` instance to a
     :class:`torch_geometric.data.Data` instance.
 
     Args:
         mol (rdkit.Chem.Mol): The :class:`rdkit` molecule.
     """
-    from rdkit import Chem
-
-    from torch_geometric.data import Data
-
-    assert isinstance(mol, Chem.Mol)
+    if not isinstance(mol, Chem.Mol):
+        raise TypeError("mol must be an RDKit molecule")
 
     xs: list[list[int]] = []
     for atom in mol.GetAtoms():
@@ -62,7 +57,7 @@ def from_rdmol(mol: Any) -> Data:
         row.append(int(atom.IsInRing()))
         xs.append(row)
 
-    x = torch.tensor(xs, dtype=torch.float).view(-1, 22)
+    x = torch.tensor(xs, dtype=torch.float).view(-1, NUM_NODE_FEATURES)
 
     edge_indices, edge_attrs = [], []
     for bond in mol.GetBonds():
@@ -80,7 +75,7 @@ def from_rdmol(mol: Any) -> Data:
     edge_index = torch.tensor(edge_indices)
     edge_index = edge_index.t().to(torch.long).view(2, -1)
 
-    edge_attr = torch.tensor(edge_attrs, dtype=torch.float).view(-1, 8)
+    edge_attr = torch.tensor(edge_attrs, dtype=torch.float).view(-1, NUM_EDGE_FEATURES)
 
     if edge_index.numel() > 0:  # Sort indices.
         perm = (edge_index[0] * x.size(0) + edge_index[1]).argsort()
@@ -104,14 +99,10 @@ def from_smiles(
         kekulize (bool, optional): If set to :obj:`True`, converts aromatic
             bonds to single/double bonds. (default: :obj:`False`)
     """
-    from rdkit import Chem, RDLogger
-
-    RDLogger.DisableLog("rdApp.*")  # type: ignore[attr-defined]
-
     mol = Chem.MolFromSmiles(smiles)
 
     if mol is None:
-        mol = Chem.MolFromSmiles("")
+        raise ValueError(f"invalid SMILES: {smiles!r}")
     if with_hydrogen:
         mol = Chem.AddHs(mol)
     if kekulize:

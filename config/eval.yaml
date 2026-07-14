@@ -2,15 +2,15 @@
 
 defaults:
   - _self_
-  - datamodule: default # choose datamodule with `test_dataloader()` for evaluation
+  - datamodule: default
   - model: default
   - logger: csv
-  - trainer: gpu
+  - trainer: default
   - paths: default
-  - extras: default
   - hydra: default
 
-task_name: "eval"
+task_name: eval
+print_config: true
 
 # passing checkpoint path is necessary for evaluation
 ckpt_path: ???

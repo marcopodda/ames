@@ -1,20 +1,19 @@
 # @package _global_
 
-# example hyperparameter optimization of some experiment with Optuna:
-# python train.py -m tuning=optuna experiment=example
+# Run with: ames-train tuner=optuna
 
 defaults:
   - override /hydra/sweeper: optuna
 
 # choose metric which will be optimized by Optuna
 # make sure this is the correct name of some metric logged in lightning module!
-optimized_metric: "val/best_metric"
+optimized_metric: val/f1
 
 # here we define Optuna hyperparameter search
 # it optimizes for value returned from function with @hydra.main decorator
 # docs: https://hydra.cc/docs/next/plugins/optuna_sweeper
 hydra:
-  mode: "MULTIRUN" # set hydra to multirun by default if this config is attached
+  mode: MULTIRUN
 
   sweeper:
     _target_: hydra_plugins.hydra_optuna_sweeper.optuna_sweeper.OptunaSweeper
@@ -45,5 +44,5 @@ hydra:
 
     # define hyperparameter search space
     params:
-      model.opt_params.lr: interval(0.001, 0.01)
+      model.opt_params.lr: tag(log, interval(0.0001, 0.01))
       model.mp_params.dim_embedding: choice(32, 48, 64)
