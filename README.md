@@ -91,6 +91,19 @@ maximum of 30 epochs, checkpointing, early stopping, and a plateau scheduler.
 Checkpointing, scheduling, early stopping, and tuning all monitor the current
 macro `val/f1`.
 
+The initial message-passing layer can optionally retain each atom's own
+projected features through a residual contribution. It is disabled by default
+to preserve compatibility with existing checkpoints and reported results. To
+study whether atom-centered representations improve CAM localization, train a
+new model with:
+
+```bash
+.venv/bin/ames-train model.mp_params.self_contribution=true
+```
+
+Do not enable this option when loading an old checkpoint and presenting its
+previously reported results.
+
 Useful overrides:
 
 ```bash

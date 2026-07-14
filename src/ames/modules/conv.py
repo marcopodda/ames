@@ -14,8 +14,15 @@ def classify_logits(logits: torch.Tensor) -> torch.Tensor:
 class MixConv(MessagePassing):
     """Mixes nodes and edge features."""
 
-    def __init__(self, in_channels: int, edge_channels: int, out_channels: int):
+    def __init__(
+        self,
+        in_channels: int,
+        edge_channels: int,
+        out_channels: int,
+        self_contribution: bool = False,
+    ):
         super().__init__(aggr="add")
+        self.self_contribution = self_contribution
         self.nodes_lin = nn.Linear(in_channels, out_channels)
         self.edges_lin = nn.Linear(edge_channels, out_channels)
         self.lin = nn.Linear(out_channels * 2, out_channels)
@@ -33,7 +40,8 @@ class MixConv(MessagePassing):
 
         out = self.propagate(edge_index, x=x, edge_attr=edge_attr)  # ty: ignore
 
-        return self.lin(F.relu(out))
+        out = self.lin(F.relu(out))
+        return out + x if self.self_contribution else out
 
     def message(self, x_j: torch.Tensor, edge_attr: torch.Tensor) -> torch.Tensor:  # ty: ignore
         return torch.cat([x_j, edge_attr], dim=1)
@@ -47,10 +55,16 @@ class MPNetwork(nn.Module):
         dim_edges: int,
         dim_embedding: int,
         dim_output: int,
+        self_contribution: bool = False,
     ) -> None:
         super().__init__()
 
-        self.mix = MixConv(dim_nodes, dim_edges, dim_embedding)
+        self.mix = MixConv(
+            dim_nodes,
+            dim_edges,
+            dim_embedding,
+            self_contribution=self_contribution,
+        )
         self.convs = nn.ModuleList(
             GINConv(MLP(dim_embedding, dim_embedding), train_eps=True) for _ in range(num_layers)
         )

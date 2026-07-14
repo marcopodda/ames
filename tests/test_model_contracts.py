@@ -6,7 +6,7 @@ from torch_geometric.loader import DataLoader
 
 from ames.datamodule.features import from_smiles
 from ames.explain.cam import cam, compute_importances
-from ames.modules.conv import classify_logits
+from ames.modules.conv import MixConv, classify_logits
 from ames.modules.model import Model, build_metrics, complete_mp_params
 
 
@@ -44,6 +44,21 @@ def test_structural_dimensions_are_canonical_and_checkpoint_compatible():
     }
     with pytest.raises(ValueError, match="structural model dimensions"):
         complete_mp_params({"dim_output": 9})
+
+
+def test_mixconv_self_contribution_is_optional_and_disabled_by_default():
+    layer = MixConv(in_channels=2, edge_channels=1, out_channels=2)
+    nodes = torch.eye(2)
+    edge_index = torch.empty((2, 0), dtype=torch.long)
+    edge_attr = torch.empty((0, 1))
+
+    without_self = layer(nodes, edge_index, edge_attr)
+    layer.self_contribution = True
+    with_self = layer(nodes, edge_index, edge_attr)
+
+    torch.testing.assert_close(without_self[0], without_self[1])
+    assert not torch.equal(with_self[0], with_self[1])
+    torch.testing.assert_close(with_self - without_self, layer.nodes_lin(nodes))
 
 
 def test_model_loss_is_finite_and_backpropagates():

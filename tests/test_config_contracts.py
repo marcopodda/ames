@@ -31,7 +31,8 @@ def test_scheduler_runs_before_early_stopping():
 def test_structural_model_dimensions_are_not_hydra_options():
     cfg = compose_train()
 
-    assert set(cfg.model.mp_params) == {"num_layers", "dim_embedding"}
+    assert set(cfg.model.mp_params) == {"num_layers", "dim_embedding", "self_contribution"}
+    assert cfg.model.mp_params.self_contribution is False
 
 
 def test_optuna_uses_the_validation_contract_and_log_lr_search():

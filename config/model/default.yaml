@@ -2,6 +2,9 @@ _target_: ames.modules.model.Model
 mp_params:
   num_layers: 2
   dim_embedding: 64
+  # Keep false to reproduce existing checkpoints/results. Enable only for a
+  # newly trained model when testing atom-centered CAM localization.
+  self_contribution: false
 opt_params:
   lr: 5e-3
 sched_params:

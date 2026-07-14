@@ -181,7 +181,10 @@ SMILES -> RDKit graph -> MixConv(node + bond features)
 
 `MixConv` first projects node and edge features, concatenates each source-node
 message with its edge embedding, sums incoming messages, then applies a final
-linear layer after ReLU. Subsequent GIN layers do not use edge attributes.
+linear layer after ReLU. `mp_params.self_contribution` optionally adds the
+central atom's projected features as a parameter-free residual. It is disabled
+by default to preserve existing checkpoints/results; enabling it defines a new
+architecture that must be retrained. Subsequent GIN layers do not use edge attributes.
 Graph embeddings use sum pooling, which is essential to the CAM decomposition.
 
 `Model` uses `BCEWithLogitsLoss`; prediction uses the fixed, inclusive 0.5
