@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import torch
 
-from notebooks.runtime import checkpoint_score, load_best_checkpoint
+from ames.analysis.runtime import checkpoint_score, load_best_checkpoint
 
 
 def save_checkpoint(path, score):
@@ -17,7 +17,7 @@ def test_checkpoint_score_reads_lightning_model_selection_state(tmp_path):
     assert checkpoint_score(checkpoint) == 0.75
 
 
-@patch("notebooks.runtime.model_module.Model.load_from_checkpoint")
+@patch("ames.analysis.runtime.model_module.Model.load_from_checkpoint")
 def test_best_checkpoint_is_selected_by_score_not_modification_time(load_model, tmp_path):
     older_better = tmp_path / "train" / "runs" / "old" / "checkpoints" / "epoch_001.ckpt"
     newer_worse = tmp_path / "train" / "runs" / "new" / "checkpoints" / "epoch_002.ckpt"

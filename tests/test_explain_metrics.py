@@ -1,5 +1,14 @@
 import numpy as np
 import pytest
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    f1_score,
+    jaccard_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 
 from ames.explain.metrics import (
     explanation_sparsity,
@@ -34,6 +43,37 @@ def test_plausibility_reports_ranking_and_hard_mask_metrics():
         "jaccard": 1.0,
         "sparsity": 0.5,
     }
+
+
+def test_optimized_plausibility_matches_sklearn_with_ties():
+    rng = np.random.default_rng(17)
+    for size in range(3, 30):
+        ground_truth = rng.integers(0, 2, size=size)
+        if not ground_truth.any():
+            ground_truth[0] = 1
+        importances = rng.integers(-2, 3, size=size).astype(float)
+        prediction = top_k_mask(importances, int(ground_truth.sum()))
+
+        actual = plausibility_metrics(ground_truth, importances)
+        expected = {
+            "roc_auc": (
+                roc_auc_score(ground_truth, importances)
+                if np.unique(ground_truth).size == 2
+                else np.nan
+            ),
+            "average_precision": average_precision_score(ground_truth, importances),
+            "accuracy": accuracy_score(ground_truth, prediction),
+            "f1": f1_score(ground_truth, prediction, zero_division=0.0),
+            "precision": precision_score(ground_truth, prediction, zero_division=0.0),
+            "recall": recall_score(ground_truth, prediction, zero_division=0.0),
+            "jaccard": jaccard_score(ground_truth, prediction, zero_division=0.0),
+            "sparsity": 1.0 - prediction.mean(),
+        }
+        for name, value in expected.items():
+            if np.isnan(value):
+                assert np.isnan(actual[name])
+            else:
+                assert actual[name] == pytest.approx(value)
 
 
 def test_plausibility_selects_or_macro_averages_multilabel_masks():

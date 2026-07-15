@@ -1,4 +1,4 @@
-"""Markdown reporting helpers for molecule explanation notebooks."""
+"""Deterministic Markdown reporting for molecular explanations."""
 
 from pathlib import Path
 

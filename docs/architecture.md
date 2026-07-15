@@ -12,9 +12,15 @@ CSV + SMILES
   -> classification metrics and CAM decomposition
 ```
 
-Production code lives in `src/ames`; notebook-only presentation and exploratory
-checkpoint selection live in `notebooks`. Do not move HTML, browser export, or
-exploratory checkpoint discovery back into the production package.
+Reusable code lives in `src/ames`; notebooks are thin experiment clients.
+`ames.analysis` owns molecule visualization/export, dataset tables, diagnostic
+reports, checkpoint selection, and single-graph batching. Browser-dependent
+code is isolated in `ames.analysis.visualization`; importing the package does
+not invoke external tools.
+
+`ames.analyze` is the Hydra application layer over these helpers. It requires an
+explicit checkpoint and owns dataset-report artifact and provenance writing;
+the analysis modules remain usable independently from notebooks or Hydra.
 
 ## Ordered label contract
 
@@ -96,9 +102,9 @@ derivation.
 - `ReduceLROnPlateau` monitors epoch-level `val/loss` in `min` mode; its
   patience is shorter than early stopping so a reduction can take effect.
 
-Prediction loaders are ordered train, validation, test. `eval.PREDICTION_STAGES`
-maps them to `train`, `val`, `test`. Prediction rows—not dictionaries—preserve
-duplicate SMILES.
+Lightning prediction loaders are ordered train, validation, test. Persisted
+analysis predictions cover only the configured partition, and row order
+preserves duplicate SMILES.
 
 ## CAM conservation contract
 
@@ -125,9 +131,11 @@ sum to the logits.
 - `modules`: neural architecture, loss, Lightning metrics, optimizer.
 - `explain`: CAM mathematics and metric scoring only.
 - `train.py`: training orchestration.
-- `eval.py`: test orchestration and prediction CSV export.
-- `notebooks`: dashboards, Markdown reports, image export, and exploratory best
-  checkpoint selection.
+- `eval.py`: checkpoint test orchestration.
+- `analyze.py`: partition-level prediction, CAM, metric, and provenance export.
+- `analysis`: reusable reporting, visualization, dataset evaluation, and
+  exploratory checkpoint helpers.
+- `notebooks`: thin exploratory callers of `ames.analysis`.
 - `utils`: Hydra construction, logging, config display, and Optuna-safe task
   finalization.
 

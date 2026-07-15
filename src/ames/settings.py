@@ -1,5 +1,8 @@
 import os
+import re
 from pathlib import Path
+
+from omegaconf import OmegaConf
 
 
 SMARTS = {
@@ -31,3 +34,19 @@ PROJECT_ROOT = environment_path("PROJECT_ROOT", default_path=Path(__file__).pare
 DATA_DIR = environment_path("DATA_DIR", default_path=PROJECT_ROOT / "data")
 CONFIG_DIR = environment_path("CONFIG_DIR", default_path=PROJECT_ROOT / "config")
 LOG_DIR = environment_path("LOG_DIR", default_path=PROJECT_ROOT / "logs")
+
+
+def checkpoint_run_name(checkpoint_path: str) -> str:
+    """Derive a stable analysis name from a regular or multirun checkpoint path."""
+    checkpoint = Path(checkpoint_path).expanduser()
+    run_dir = checkpoint.parent.parent if checkpoint.parent.name == "checkpoints" else None
+    if run_dir is not None and run_dir.parent.name == "runs":
+        name = run_dir.name
+    elif run_dir is not None and run_dir.parent.parent.name == "multiruns":
+        name = f"{run_dir.parent.name}-{run_dir.name}"
+    else:
+        name = checkpoint.stem
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-.") or "analysis"
+
+
+OmegaConf.register_new_resolver("checkpoint_run_name", checkpoint_run_name, replace=True)

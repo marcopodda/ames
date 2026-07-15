@@ -39,7 +39,9 @@ def load_best_checkpoint(log_dir: str | Path = settings.LOG_DIR) -> model_module
     if not checkpoints:
         raise FileNotFoundError(f"no training checkpoints found under {root}")
     checkpoint = max(checkpoints, key=lambda path: (checkpoint_score(path), path.stat().st_mtime))
-    return model_module.Model.load_from_checkpoint(checkpoint, weights_only=False)
+    model = model_module.Model.load_from_checkpoint(checkpoint, weights_only=False)
+    model.analysis_checkpoint_path = checkpoint.resolve()  # ty: ignore
+    return model
 
 
 def batch_graph(dataset, index: int = 0) -> Batch:

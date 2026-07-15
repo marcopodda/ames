@@ -38,8 +38,11 @@ Environment overrides should be absolute. `DATA_DIR` is the parent of the
 # Train a new self-contribution architecture
 .venv/bin/ames-train model.mp_params.self_contribution=true
 
-# Test a specific checkpoint and export all split predictions
+# Test a specific checkpoint
 .venv/bin/ames-eval trainer=cpu ckpt_path=/absolute/path/to/model.ckpt
+
+# Reproducible reports, predictions, and CAM values for one split
+.venv/bin/ames-analyze ckpt_path=/absolute/path/to/model.ckpt partition=test
 
 # Optuna search; tuner config activates multirun mode
 .venv/bin/ames-train tuner=optuna
@@ -49,9 +52,19 @@ Environment overrides should be absolute. `DATA_DIR` is the parent of the
 .venv/bin/tensorboard --logdir logs
 ```
 
-Use absolute checkpoint paths for reproducible commands.
-`notebooks.runtime.load_best_checkpoint()` is an exploratory convenience that
-selects the highest recorded validation score among regular training runs.
+Use absolute checkpoint paths for reproducible commands. Maintained notebooks
+read completed runs with `ames.analysis.artifacts.load_analysis_run()` and do
+not select checkpoints or evaluate datasets. Pass the training datetime to pin
+a notebook to one run; omitting it selects the latest complete analysis.
+
+`ames-analyze` deliberately has no automatic checkpoint selection. It writes
+human-readable tables, per-class values, row-aligned predictions, packed CAM
+values, molecule-level explanation metrics, classification errors, overview
+timing, and checkpoint/data provenance beneath
+`${paths.output_dir}`. The output directory reuses the checkpoint's training
+datetime; multirun trials append their trial number. Its shared validated cache
+is `${paths.log_dir}/analysis-cache/<partition>.json` with a companion CAM
+archive; set `use_cache=false` for an intentional cold run.
 
 ## Hydra path semantics
 
@@ -70,6 +83,7 @@ Run layouts:
 ```text
 logs/train/runs/<timestamp>/
 logs/eval/runs/<timestamp>/
+logs/analyze/runs/<training-run-name>/
 logs/train/multiruns/<timestamp>/<trial>/
 ```
 
@@ -83,7 +97,7 @@ Expected job artifacts include:
 ```text
 .hydra/          composed config and overrides
 checkpoints/     best and last checkpoints
-csv/             Lightning metrics and prediction CSV files
+csv/             Lightning metric CSV files
 tensorboard/     event files when selected
 train.log        training log
 eval.log         evaluation log
@@ -91,14 +105,11 @@ eval.log         evaluation log
 
 ## Evaluation lifecycle
 
-`ames-eval` requires a checkpoint and performs, in order:
-
-1. test evaluation;
-2. capture of test metrics;
-3. prediction over train, validation, and test;
-4. CSV export to the evaluation run directory.
-
-Prediction must not overwrite metrics or collapse duplicate SMILES.
+`ames-eval` requires a checkpoint, evaluates it on the test split, and captures
+the test metrics. It does not export predictions. `ames-analyze` owns prediction
+and CAM export because those artifacts describe the same selected split as its
+classification and explanation reports. Duplicate SMILES remain separate,
+row-aligned entries.
 
 ## Notebook workflow
 
@@ -111,24 +122,36 @@ export MPLCONFIGDIR=/tmp/matplotlib  # useful in restricted/headless systems
 .venv/bin/jupyter lab
 ```
 
-- `mol.ipynb`: molecule-level qualitative CAM dashboard and report.
-- `dataset_metrics.ipynb`: batched dataset-wide summary.
-- `explanation.py`: self-contained dashboard and PNG/SVG export.
-- `dataset_analysis.py`: dataset evaluation and 16:9 dashboard.
-- `report.py`: deterministic diagnostic Markdown.
-- `runtime.py`: notebook-only checkpoint and batching conveniences.
+- `molecule_explanation.ipynb`: molecule-level qualitative CAM dashboard and report.
+- `dataset_results.ipynb`: persisted dataset-wide summary.
+- `classification_diagnostics.ipynb`: errors, calibration, threshold, and label
+  co-occurrence diagnostics.
+- `explanation_diagnostics.ipynb`: CAM/SMARTS agreement, audit candidates,
+  concentration, signed evidence, and conservation.
+- `run_comparison.ipynb`: aligned classification and CAM stability across runs.
+- `ames.analysis.visualization`: self-contained dashboard and PNG/SVG export.
+- `ames.analysis.dataset`: dataset evaluation and plain `tabulate` reports.
+- `ames.analysis.report`: deterministic diagnostic Markdown.
+- `ames.analysis.runtime`: checkpoint and batching conveniences.
 
-Molecule exports use a fixed 8:9 canvas; dataset summaries use 16:9. Prefer SVG
-for slides when raster text is blurry. Keep exports in `notebooks/exports/`,
-which is ignored by Git.
+Molecule exports use a fixed 8:9 canvas. Dataset results are standard text
+tables and are not rendered through HTML or a browser. Keep molecule exports in
+`notebooks/exports/`, which is ignored by Git.
+
+Dataset evaluation defaults to batch size 512 and selects CUDA automatically
+when available. `ames-analyze` uses `logs/analysis-cache/<partition>.json` and
+companion binary/table files; notebooks read completed run artifacts instead of
+the evaluation cache. The cache key covers the selected checkpoint, processed
+dataset file, device, evaluation options, and relevant source code. Delete it
+only when deliberately forcing a recomputation of otherwise identical inputs.
 
 ## Validation ladder
 
 Use the cheapest checks that cover the change, then expand:
 
 ```bash
-.venv/bin/python -m compileall -q src notebooks
-.venv/bin/ruff check src tests notebooks/*.py
+.venv/bin/python -m compileall -q src
+.venv/bin/ruff check src tests
 .venv/bin/pytest
 .venv/bin/ames-train --cfg job print_config=false
 git diff --check
@@ -140,7 +163,8 @@ Additional checks by risk:
 - model change: CPU forward/backward and one-epoch Lightning smoke test;
 - CAM change: exact logit conservation and model-state restoration;
 - config change: normal, CPU/GPU, TensorBoard, and Optuna composition;
-- notebook/export change: inspect both notebook HTML and exported PNG/SVG.
+- molecule-dashboard/export change: inspect notebook HTML and exported PNG/SVG;
+- dataset-report change: inspect the tabulated text and averaging notes.
 
 Tests should use synthetic molecules and temporary data instead of mutating the
 versioned raw splits.

@@ -38,16 +38,29 @@ averaging matches the goal of treating all ten groups equally. The plateau
 scheduler instead minimizes epoch-level `val/loss`, avoiding discontinuities
 when logits cross the fixed classification threshold.
 
-### Keep presentation code out of `src`
+### Keep notebooks thin
 
-Dashboards, browser-based export, reports, and exploratory checkpoint selection
-belong in `notebooks/`. Production explanation code contains attribution math
-and scorers, not HTML/CSS or local browser assumptions.
+Reusable evaluation, visualization, export, reporting, checkpoint-selection,
+and batching helpers belong in `ames.analysis`. Notebooks contain experiment
+configuration and calls into that package, not importable application logic.
+Dataset results use plain `tabulate` output; browser-dependent molecule export
+is isolated in `ames.analysis.visualization` and imported without side effects.
 
 ### Support CSV and TensorBoard only
 
 CSV is the lightweight default; TensorBoard is installed and selectable.
 W&B-specific configuration and cleanup were intentionally removed.
+
+### Require explicit checkpoints for reproducible analysis
+
+`ames-analyze` never scans training runs for a preferred checkpoint. The caller
+must provide `ckpt_path`; the command hashes that checkpoint and the processed
+dataset in `provenance.json`. Automatic best-checkpoint discovery remains an
+interactive convenience in `ames.analysis.runtime`, not a reproducible analysis
+policy. Analysis owns the selected partition's prediction and CAM exports;
+`ames-eval` remains a test-metric command. The analysis run name is derived from
+the checkpoint's training run datetime, with a trial suffix for multiruns, so
+training and analysis artifacts can be matched directly.
 
 ## Pending external input
 
@@ -61,12 +74,12 @@ When corrected patterns arrive:
 3. bump `MolDataset.CACHE_VERSION`;
 4. rebuild all splits;
 5. recompute label-mask coverage;
-6. regenerate molecule and dataset dashboards/reports;
+6. regenerate molecule dashboards and dataset reports;
 7. compare legacy CAM first, then optionally retrain with self contribution.
 
 ## Known sharp edges
 
-- `notebooks.runtime.load_best_checkpoint()` compares recorded validation
+- `ames.analysis.runtime.load_best_checkpoint()` compares recorded validation
   scores. Scores from runs using different metric definitions are not directly
   comparable; use an explicit checkpoint in that case.
 - PyG cache invalidation is manual.

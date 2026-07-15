@@ -41,8 +41,8 @@ Separate evaluation claims:
   changes.
 - **Stability:** agreement under equivalent or nearby inputs.
 
-Current dataset dashboards primarily establish plausibility. Do not describe
-them as proof that highlighted atoms causally determine the prediction.
+Current dataset reports primarily establish plausibility. Do not describe them
+as proof that highlighted atoms causally determine the prediction.
 
 Plausibility conventions:
 
@@ -57,6 +57,11 @@ Plausibility conventions:
   affect cross-class displayed magnitude.
 - Positive-only rings show supporting evidence; an unhighlighted atom may still
   have a strong negative contribution.
+
+The optimized plausibility kernel computes ROC-AUC and average precision from
+one grouped stable sort and derives hard metrics from one top-k confusion
+matrix. Tests compare it with scikit-learn across tied scores and edge cases;
+preserve that equivalence when changing metric code.
 
 ## SMARTS ground truth
 

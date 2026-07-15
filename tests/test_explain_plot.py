@@ -1,8 +1,12 @@
 import torch
 from rdkit import Chem
 
-from notebooks import explanation
-from notebooks.explanation import export_explanation, highlight_atoms, render_explanation
+from ames.analysis import visualization
+from ames.analysis.visualization import (
+    export_explanation,
+    highlight_atoms,
+    render_explanation,
+)
 
 
 def test_highlight_atoms_draws_multiclass_outline_rings():
@@ -60,14 +64,14 @@ def test_render_explanation_builds_self_contained_scientific_dashboard():
 
 
 def test_export_explanation_writes_renderer_output(tmp_path, monkeypatch):
-    monkeypatch.setattr(explanation, "render_explanation", lambda results, metrics: "dashboard")
+    monkeypatch.setattr(visualization, "render_explanation", lambda results, metrics: "dashboard")
     captured = {}
 
     def fake_png(dashboard, **kwargs):
         captured.update(kwargs)
         return b"png"
 
-    monkeypatch.setattr(explanation, "html_to_png", fake_png)
+    monkeypatch.setattr(visualization, "html_to_png", fake_png)
     output_path = tmp_path / "explanation.png"
 
     result = export_explanation({}, {}, output_path)
@@ -78,8 +82,8 @@ def test_export_explanation_writes_renderer_output(tmp_path, monkeypatch):
 
 
 def test_export_explanation_supports_svg(tmp_path, monkeypatch):
-    monkeypatch.setattr(explanation, "render_explanation", lambda results, metrics: "dashboard")
-    monkeypatch.setattr(explanation, "html_to_svg", lambda dashboard, **kwargs: b"<svg/>")
+    monkeypatch.setattr(visualization, "render_explanation", lambda results, metrics: "dashboard")
+    monkeypatch.setattr(visualization, "html_to_svg", lambda dashboard, **kwargs: b"<svg/>")
     output_path = tmp_path / "explanation.svg"
 
     export_explanation({}, {}, output_path)

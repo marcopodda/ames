@@ -1,6 +1,6 @@
 import torch
 
-from notebooks.report import build_explanation_report, save_explanation_report
+from ames.analysis.report import build_explanation_report, save_explanation_report
 
 
 def test_report_records_metrics_atoms_and_label_mask_inconsistencies(tmp_path):

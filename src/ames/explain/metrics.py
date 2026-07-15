@@ -19,15 +19,6 @@ from typing import Literal
 import numpy as np
 import torch
 from numpy.typing import ArrayLike, NDArray
-from sklearn.metrics import (
-    accuracy_score,
-    average_precision_score,
-    f1_score,
-    jaccard_score,
-    precision_score,
-    recall_score,
-    roc_auc_score,
-)
 
 Correlation = Literal["pearson", "spearman"]
 PLAUSIBILITY_METRICS = (
@@ -120,8 +111,7 @@ def plausibility_metrics(
     scores = _as_numpy(importances, name="importances")
     if expected.shape != scores.shape:
         raise ValueError(
-            "ground_truth and importances must have the same shape, "
-            f"got {expected.shape} and {scores.shape}"
+            f"ground_truth and importances must have the same shape, got {expected.shape} and {scores.shape}"
         )
     if expected.ndim not in (1, 2):
         raise ValueError(f"inputs must be one- or two-dimensional, got shape {expected.shape}")
@@ -139,7 +129,7 @@ def plausibility_metrics(
         columns = [(expected[:, index], scores[:, index]) for index in range(expected.shape[1])]
 
     per_label = [_plausibility_for_label(mask, values, top_k=top_k) for mask, values in columns]
-    return _macro_average(per_label)
+    return _macro_average(per_label)  # ty: ignore
 
 
 def _plausibility_for_label(
@@ -158,16 +148,48 @@ def _plausibility_for_label(
     prediction = top_k_mask(importances, k)
     has_both_classes = has_positive and bool((ground_truth == 0).any())
 
+    true_positive = int(np.dot(ground_truth, prediction))
+    predicted_positive = int(prediction.sum())
+    actual_positive = int(ground_truth.sum())
+    union = predicted_positive + actual_positive - true_positive
+    precision = true_positive / predicted_positive if predicted_positive else 0.0
+    recall = true_positive / actual_positive
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    roc_auc, average_precision = _ranking_metrics(ground_truth, importances)
+
     return {
-        "roc_auc": float(roc_auc_score(ground_truth, importances)) if has_both_classes else np.nan,
-        "average_precision": float(average_precision_score(ground_truth, importances)),
-        "accuracy": float(accuracy_score(ground_truth, prediction)),
-        "f1": float(f1_score(ground_truth, prediction, zero_division=0.0)),
-        "precision": float(precision_score(ground_truth, prediction, zero_division=0.0)),
-        "recall": float(recall_score(ground_truth, prediction, zero_division=0.0)),
-        "jaccard": float(jaccard_score(ground_truth, prediction, zero_division=0.0)),
-        "sparsity": explanation_sparsity(prediction),
+        "roc_auc": roc_auc if has_both_classes else np.nan,
+        "average_precision": average_precision,
+        "accuracy": float(np.mean(ground_truth == prediction)),
+        "f1": float(f1),
+        "precision": float(precision),
+        "recall": float(recall),
+        "jaccard": float(true_positive / union) if union else 0.0,
+        "sparsity": float(1.0 - predicted_positive / ground_truth.size),
     }
+
+
+def _ranking_metrics(ground_truth: NDArray[np.int_], importances: NDArray[np.float64]) -> tuple[float, float]:
+    """Compute ROC-AUC and average precision with one stable grouped sort."""
+    order = np.argsort(-importances, kind="stable")
+    expected = ground_truth[order]
+    scores = importances[order]
+    group_ends = np.r_[np.flatnonzero(scores[1:] != scores[:-1]) + 1, scores.size]
+
+    cumulative_positive = np.cumsum(expected)[group_ends - 1]
+    cumulative_negative = group_ends - cumulative_positive
+    positive_count = int(cumulative_positive[-1])
+    negative_count = ground_truth.size - positive_count
+
+    recall = cumulative_positive / positive_count
+    precision = cumulative_positive / group_ends
+    average_precision = float(np.sum(np.diff(np.r_[0.0, recall]) * precision))
+    if not negative_count:
+        return np.nan, average_precision
+
+    false_positive_rate = cumulative_negative / negative_count
+    roc_auc = float(np.trapezoid(np.r_[0.0, recall], np.r_[0.0, false_positive_rate]))
+    return roc_auc, average_precision
 
 
 def _macro_average(metrics: list[Mapping[str, float]]) -> dict[str, float]:
@@ -286,9 +308,7 @@ def infidelity(
     masks = _as_numpy(perturbation_masks, name="perturbation_masks")
     drops = _as_vector(prediction_drops, name="prediction_drops")
     if masks.ndim != 2 or masks.shape[1] != scores.size:
-        raise ValueError(
-            "perturbation_masks must have shape [num_perturbations, num_importances]"
-        )
+        raise ValueError("perturbation_masks must have shape [num_perturbations, num_importances]")
     if masks.shape[0] != drops.size:
         raise ValueError("one prediction drop is required per perturbation mask")
     attribution_drops = masks @ scores

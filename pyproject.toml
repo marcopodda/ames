@@ -7,9 +7,11 @@ dependencies = [
   "lightning>=2.6.0",
   "molfeat>=0.11.0",
   "pillow>=12.0.0",
+  "pyarrow>=23.0.0",
   "rdkit>=2025.9.3",
   "rich>=14.2.0",
   "scikit-learn>=1.8.0",
+  "tabulate>=0.9.0",
   "tensorboard>=2.20.0",
   "torch>=2.9.1",
   "torch-geometric>=2.7.0",
@@ -39,6 +41,7 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [project.scripts]
+ames-analyze = "ames.analyze:main"
 ames-eval = "ames.eval:main"
 ames-train = "ames.train:main"
 

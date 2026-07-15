@@ -1,4 +1,4 @@
-"""Presentation and export helpers for molecule explanation notebooks."""
+"""Presentation and export helpers for molecular explanations."""
 
 import shutil
 import subprocess
@@ -9,6 +9,7 @@ from math import isfinite
 from pathlib import Path
 
 import datamol as dm
+import torch
 from PIL import Image, ImageChops
 from rdkit.Chem import Draw
 from rdkit.Chem.Draw import rdMolDraw2D
@@ -42,7 +43,7 @@ METRIC_LABELS = {
 
 def highlight_atoms(mol, importances):
     """Draw positive per-class CAM contributions as segmented atom rings."""
-    values = importances.detach().cpu().clamp_min(0)
+    values = torch.as_tensor(importances).detach().cpu().clamp_min(0)
     values = values / values.max().clamp_min(1e-8)
     atom_colors = {}
     atom_radii = {}
@@ -93,6 +94,10 @@ def render_explanation(results, metrics=None):
         else '<p class="ames-empty">No ground-truth metrics</p>'
     )
 
+    method = escape(results.get("method", "CAM explanation").upper())
+    note = escape(
+        results.get("note", "Positive CAM contribution · Opacity represents magnitude")
+    )
     dashboard = f"""
 <style>
 .ames-dashboard {{
@@ -170,7 +175,7 @@ def render_explanation(results, metrics=None):
 </style>
 <section class="ames-dashboard">
   <header class="ames-header">
-    <span class="ames-eyebrow">CAM EXPLANATION</span>
+    <span class="ames-eyebrow">{method}</span>
     <h2 class="ames-smiles">{escape(results["smiles"])}</h2>
     {index}
   </header>
@@ -185,7 +190,7 @@ def render_explanation(results, metrics=None):
       <aside class="ames-card"><h3>Plausibility</h3><div class="ames-metrics">{metric_rows}</div></aside>
     </div>
   </div>
-  <p class="ames-note">Positive CAM contribution &nbsp;•&nbsp; Opacity represents magnitude</p>
+  <p class="ames-note">{note}</p>
 </section>
 """
     return dashboard

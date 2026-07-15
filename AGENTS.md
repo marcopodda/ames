@@ -94,7 +94,8 @@ see the dedicated path section below before adding file I/O.
 src/ames/
   settings.py             paths and ordered functional-group SMARTS definitions
   train.py                Hydra/Lightning training entry point
-  eval.py                 checkpoint test + prediction entry point
+  eval.py                 checkpoint test entry point
+  analyze.py              checkpoint-pinned dataset analysis + artifacts
   datamodule/
     dataset.py            CSV -> cached PyG InMemoryDataset
     features.py           RDKit molecule -> node/edge graph features
@@ -107,6 +108,11 @@ src/ames/
   explain/
     cam.py                node-level class activation contributions
     metrics.py            explanation localization metrics
+  analysis/
+    dataset.py            batched dataset evaluation and tabulated reports
+    visualization.py      molecule dashboards and PNG/SVG export
+    report.py             deterministic per-molecule Markdown reports
+    runtime.py            checkpoint loading and single-graph batching
   utils/
     task.py                runtime display, task finalization, Optuna metric extraction
     instantiate.py         strict Hydra callback/logger construction
@@ -117,13 +123,14 @@ config/                    composable Hydra config groups
 data/ames/raw/             versioned train/validation/test CSV files
 data/ames/processed/       ignored PyG caches created by MolDataset
 notebooks/
-  explanation.py          molecule dashboards and PNG/SVG export
-  report.py               deterministic per-molecule Markdown reports
-  dataset_analysis.py     batched dataset analysis and its dashboard/export
-  runtime.py              exploratory checkpoint loading and single-graph batching
-  mol.ipynb               CAM exploration and qualitative evaluation
-  dataset_metrics.ipynb   dataset-wide classification/explanation summary
-  smooth.ipynb            scratch investigation of smoothing
+  molecule_explanation.ipynb
+                          CAM exploration and qualitative evaluation
+  dataset_results.ipynb   persisted dataset-wide result summary
+  classification_diagnostics.ipynb
+                          errors, calibration, thresholds, co-occurrence
+  explanation_diagnostics.ipynb
+                          CAM/SMARTS agreement, concentration, conservation
+  run_comparison.ipynb    classification and CAM stability across runs
 logs/                      ignored Hydra/Lightning outputs and checkpoints
 tests/                     lightweight pytest public-contract checks
 docs/                      durable architecture, workflow, and methodology guides
@@ -212,11 +219,11 @@ Lightning lifecycle details worth preserving:
 
 - `DataModule.setup("fit")` creates train/validation; `setup("test")` creates
   test; `setup("predict")` creates all three.
-- `predict_dataloader()` order must match `PREDICTION_STAGES` in `eval.py`:
-  train, validation, then test.
-- Predictions are stored as rows, so duplicate SMILES remain distinct.
-- `Model.predict_step()` only returns serializable rows; `eval.py` owns split
-  naming and writes them into `<hydra output>/csv/` after prediction.
+- `predict_dataloader()` exposes train, validation, then test for interactive or
+  Lightning-native prediction workflows.
+- Analysis predictions are stored as rows, so duplicate SMILES remain distinct.
+- `ames-analyze` owns persisted predictions and CAM values for its selected
+  partition; `ames-eval` only evaluates the test split.
 - Lightning owns the epoch reset lifecycle for logged TorchMetrics objects.
 
 ## Explanation flow and invariants
@@ -236,7 +243,8 @@ the class baseline is not atom-specific evidence; pass `distribute_bias=True`
 to reproduce the legacy uniform allocation. Preserve the reconstruction
 identity when changing pooling, output heads, or attribution code. `cam()`
 currently assumes a single graph batch (`batch.y[0]`, `batch.smiles[0]`). Use
-`batch_graph(dataset, index)` from `notebooks.runtime` for notebook-style calls.
+`batch_graph(dataset, index)` from `ames.analysis.runtime` for notebook-style
+calls.
 
 Ground-truth explanation masks come from SMARTS matches, not learned labels.
 `GetSubstructMatches(..., uniquify=False)` is flattened into a set of atom
@@ -305,28 +313,61 @@ as the probable cause, while positive-label/empty-mask findings should identify
 SMARTS coverage failure and state that this alone does not invalidate the label
 or classifier prediction.
 
-`evaluate_dataset(model, dataset, batch_size=..., device=...)` is the efficient
-dataset-wide CAM path used by `notebooks/dataset_metrics.ipynb`. It computes node
-embeddings once per PyG batch, reconstructs graph logits by summing CAM values,
-and only then splits atom-level importances by molecule. Its per-class
-explanation-plausibility averages include molecule-class pairs with non-empty
-SMARTS masks; the accompanying coverage column is therefore required context.
+`evaluate_dataset(model, dataset, batch_size=..., device=..., cache_path=...)`
+is the efficient dataset-wide path used by `ames-analyze`.
+It defaults to batches of 512 and automatically uses CUDA when available. It
+computes node embeddings once per PyG batch, converts each batch to NumPy once,
+and only then splits atom-level CAM importances by molecule. Its per-class
+explanation-plausibility averages include positive molecule-class pairs with
+non-empty SMARTS masks; the accompanying coverage column is therefore required
+context.
 A low coverage value is evidence of a likely SMARTS annotation gap,
 not poor CAM explanation. In user-facing reports prefer "explanation
 plausibility" and "coverage" over the field-specific term "localization".
 Dataset tables label the positive ground-truth count as "Count" and the subset
-with a non-empty mask as "SMARTS match". Keep classification and explanation columns visually and
-semantically separate. `export_dataset_metrics(...)` produces an exact
-4800x2700 16:9 PNG at 3x density for slides. The dashboard states its averaging contract: summary
-classification F1 is macro across classes, table classification metrics are
-per class, and explanation rows average molecule-level metrics within a class.
+with a non-empty mask as "SMARTS match". Classification and explanation remain
+separate plain-text reports formatted with `tabulate`; there is no dataset-level
+HTML or browser export layer. The reports state their averaging contracts:
+classification summaries are macro across classes, classification table values
+are per class, and explanation rows average molecule-level metrics within a
+class. The shared cache under `logs/analysis-cache/` is keyed by checkpoint,
+processed dataset artifact, device, evaluation options, and evaluation-source
+contents; a changed input or implementation invalidates it automatically.
+
+`ames-analyze ckpt_path=/absolute/path/model.ckpt` is the reproducible analysis
+entry point. It requires an explicit checkpoint, evaluates one configured split,
+prints the classification and explanation tables, and writes
+`classification.txt`, `explanation.txt`, `per_class.csv`,
+`<partition>_predictions.csv`, `predictions.parquet`, `cam_values.npz`,
+`explanation_metrics.csv`, `errors.csv`, `overview.json`, and
+`provenance.json` beneath its Hydra output directory. The Parquet table retains
+targets, raw logits, sigmoid probabilities, and thresholded predictions. The
+explanation table contains every molecule/class pair, with plausibility values
+defined only for positive targets with non-empty SMARTS masks. The directory
+name comes from the training run containing the checkpoint; multirun names
+append the trial number. The CAM archive packs all atom-by-class values into one
+matrix and uses offsets to preserve variable molecule sizes without pickled
+objects. Provenance includes hashes
+of the checkpoint and processed dataset, the dataset cache version, class order,
+threshold, device, model hyperparameters, and software versions. The reusable
+evaluation cache remains under `${LOG_DIR}/analysis-cache/`; report artifacts
+belong only in `${paths.output_dir}`.
+
+Post-hoc diagnostics live in `ames.analysis.diagnostics` and operate only on an
+`AnalysisRun`. They cover calibration and threshold curves, error taxonomy,
+label co-occurrence, classification/explanation agreement, SMARTS audit queues,
+CAM concentration and conservation, and aligned cross-run stability. Maintained
+notebooks are thin views over these functions. Test-split threshold optima and
+calibration estimates are diagnostic only; any policy must be selected on a
+validation analysis and then evaluated unchanged on test.
 
 ## Hydra configuration relationships
 
 - `config/train.yaml`: top-level train composition; defaults to CSV logging,
   automatic accelerator selection, and seed 1234.
-- `config/eval.yaml`: requires `ckpt_path`; test is followed by prediction over
-  all splits.
+- `config/eval.yaml`: requires `ckpt_path`; evaluates the test split only.
+- `config/analyze.yaml`: requires `ckpt_path`; produces dataset analysis reports
+  predictions, packed CAM values, and provenance for one split.
 - `config/model/default.yaml`: tunable architecture, Adam settings, and plateau
   scheduler; fixed input/output dimensions live in source contracts.
 - `config/datamodule/default.yaml`: batch size and worker settings.
@@ -387,7 +428,7 @@ Each job directory contains Hydra metadata in `.hydra/` and the job log
 - checkpoints -> `paths.output_dir/checkpoints/`.
 - CSV logger -> `paths.output_dir/csv/`.
 - TensorBoard logger -> `paths.output_dir/tensorboard/`.
-- prediction CSV export -> `HydraConfig.runtime.output_dir/csv/`.
+- analysis prediction and CAM export -> `HydraConfig.runtime.output_dir`.
 
 File-placement rules for all future changes:
 
@@ -411,10 +452,10 @@ File-placement rules for all future changes:
 
 Two implementation details deserve special attention. `MolDataset` currently
 reads `settings.DATA_DIR` directly rather than `cfg.paths.data_dir`, and
-the notebook `load_best_checkpoint()` reads `settings.LOG_DIR`; config overrides to
-`paths.data_dir` or `paths.log_dir` alone therefore do not redirect those code
-paths. Prefer keeping environment variables and their corresponding config
-values aligned until these dependencies are unified.
+`load_analysis_run()` reads `settings.LOG_DIR`; config overrides to
+`paths.data_dir` or `paths.log_dir` alone therefore do not redirect these direct
+library calls. Prefer keeping environment variables and their corresponding
+config values aligned until these dependencies are unified.
 
 Official Hydra references for this contract are the
 [output/working-directory documentation](https://hydra.cc/docs/1.2/tutorials/basic/running_your_app/working_directory/),
@@ -458,9 +499,9 @@ highest-value missing workflow improvement.
   behavior synchronized with their tested source/config contracts.
 - Data preprocessing is cache-sensitive and relies on a manually bumped cache
   version rather than a schema/code fingerprint.
-- `notebooks.runtime.load_best_checkpoint()` chooses the highest recorded
-  validation score among regular runs. Use explicit checkpoints when score
-  semantics differ across runs.
+- `ames.analysis.runtime.load_best_checkpoint()` chooses the highest recorded
+  validation score among regular runs, but maintained notebooks load completed
+  analysis artifacts through `load_analysis_run()` and perform no inference.
 - Core dimensions and label order are source-owned contracts shared with
   metrics and plotting. `Model` validates them; change the remaining consumers
   together.

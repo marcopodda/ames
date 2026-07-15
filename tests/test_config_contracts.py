@@ -10,6 +10,11 @@ def compose_train(*overrides):
         return compose(config_name="train", overrides=list(overrides), return_hydra_config=True)
 
 
+def compose_analyze(*overrides):
+    with initialize_config_dir(config_dir=str(settings.CONFIG_DIR), version_base="1.3"):
+        return compose(config_name="analyze", overrides=list(overrides), return_hydra_config=True)
+
+
 def test_default_training_config_is_portable_and_reproducible():
     cfg = compose_train()
 
@@ -48,3 +53,23 @@ def test_optuna_uses_the_validation_contract_and_log_lr_search():
 
 def test_tensorboard_backend_is_installed():
     assert find_spec("tensorboard") is not None
+
+
+def test_analysis_config_requires_explicit_checkpoint_and_uses_shared_cache():
+    checkpoint = "/tmp/logs/train/runs/2026-07-15_01-02-03/checkpoints/epoch_001.ckpt"
+    cfg = compose_analyze(f"ckpt_path={checkpoint}")
+
+    assert cfg.ckpt_path == checkpoint
+    assert cfg.partition == "test"
+    assert cfg.batch_size == 512
+    assert cfg.device is None
+    assert cfg.use_cache is True
+    assert cfg.cache_path.endswith("/analysis-cache/test.json")
+    assert cfg.hydra.run.dir.endswith("/analyze/runs/2026-07-15_01-02-03")
+    assert cfg.hydra.job.chdir is False
+
+
+def test_analysis_run_name_keeps_multirun_trials_distinct():
+    checkpoint = "/tmp/logs/train/multiruns/2026-07-15_01-02-03/7/checkpoints/epoch.ckpt"
+
+    assert settings.checkpoint_run_name(checkpoint) == "2026-07-15_01-02-03-7"

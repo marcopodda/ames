@@ -158,7 +158,7 @@ Use `trainer=gpu` to require CUDA for every trial. The tuner config activates
 Hydra multirun mode itself; do not add `-m` when also using `--cfg` for config
 inspection.
 
-## Evaluation and predictions
+## Evaluation
 
 Evaluation requires an explicit checkpoint:
 
@@ -166,15 +166,10 @@ Evaluation requires an explicit checkpoint:
 .venv/bin/ames-eval ckpt_path=/absolute/path/to/epoch_012.ckpt
 ```
 
-This command:
-
-1. evaluates the checkpoint on the test split;
-2. predicts the train, validation, and test splits;
-3. writes `train_predictions.csv`, `val_predictions.csv`, and
-   `test_predictions.csv` into the run's `csv/` directory.
-
-Duplicate SMILES are preserved as distinct rows. Use an absolute checkpoint
-path to avoid ambiguity about the launch directory.
+This command evaluates the checkpoint on the test split. Prediction and CAM
+exports belong to `ames-analyze`, which operates on one explicitly selected
+partition. Use an absolute checkpoint path to avoid ambiguity about the launch
+directory.
 
 ## Run directories and Hydra paths
 
@@ -183,7 +178,9 @@ Outputs are created under:
 ```text
 logs/train/runs/YYYY-MM-DD_HH-MM-SS/
 logs/eval/runs/YYYY-MM-DD_HH-MM-SS/
+logs/analyze/runs/<training-run-name>/
 logs/train/multiruns/YYYY-MM-DD_HH-MM-SS/<trial>/
+logs/analysis-cache/<partition>.json
 ```
 
 Each job directory may contain:
@@ -191,9 +188,21 @@ Each job directory may contain:
 ```text
 .hydra/                 composed Hydra configuration
 checkpoints/            best and last Lightning checkpoints
-csv/                    metrics and prediction CSV files
+csv/                    Lightning metric CSV files
 tensorboard/            TensorBoard events when selected
-train.log or eval.log   job log
+classification.txt      analysis classification report
+explanation.txt         analysis explanation report
+per_class.csv           analysis values by functional group
+<partition>_predictions.csv
+                        row-aligned binary predictions from analysis
+predictions.parquet     targets, logits, probabilities, and decisions
+cam_values.npz          packed atom-by-class CAM values from analysis
+explanation_metrics.csv molecule-by-class plausibility observations
+errors.csv              false-positive and false-negative cases
+overview.json           analysis summary and timing
+provenance.json         checkpoint, data, policy, and software identity
+train.log, eval.log,
+or analyze.log          job log
 ```
 
 Hydra is explicitly configured with `hydra.job.chdir: false`:
@@ -256,19 +265,62 @@ default:
 
 The main notebooks are:
 
-- `notebooks/mol.ipynb`: qualitative molecule-level CAM analysis;
-- `notebooks/dataset_metrics.ipynb`: batched dataset-wide classification and
-  explanation-plausibility analysis.
+- `notebooks/molecule_explanation.ipynb`: qualitative molecule-level CAM analysis;
+- `notebooks/dataset_results.ipynb`: persisted classification and explanation
+  summary;
+- `notebooks/classification_diagnostics.ipynb`: errors, calibration, threshold
+  sensitivity, and functional-group co-occurrence;
+- `notebooks/explanation_diagnostics.ipynb`: classification/CAM agreement,
+  SMARTS audit candidates, CAM concentration, and conservation;
+- `notebooks/run_comparison.ipynb`: probability, decision, and CAM stability
+  across aligned runs.
 
-Supporting modules in `notebooks/` build the HTML dashboards, Markdown
-diagnostic reports, and PNG/SVG exports. Molecule exports use a consistent 8:9
-canvas so two fit side by side on a 16:9 slide; dataset summaries use 16:9.
+The reusable `ames.analysis` package builds molecule HTML dashboards, Markdown
+diagnostic reports, PNG/SVG molecule exports, and plain dataset tables through
+`tabulate`; the notebooks only configure and call those helpers. Molecule
+exports use a consistent 8:9 canvas so two fit side by side on a 16:9 slide.
 Prefer SVG for presentation software when PNG text appears blurry.
 
-`notebooks.runtime.load_best_checkpoint()` selects the highest recorded
-validation score among regular training runs. Use an explicit checkpoint for
-fully reproducible analysis, especially when comparing runs created under
-different metric definitions.
+Dataset evaluation uses batches of 512, selects CUDA automatically when
+available, and caches checkpoint- and dataset-specific results under
+`logs/analysis-cache/`. `ames-analyze` owns this computation and cache; notebooks
+read its completed run artifacts. Reports include the device, runtime, and cache
+status.
+
+For a reproducible non-notebook run, provide an explicit checkpoint:
+
+```bash
+.venv/bin/ames-analyze ckpt_path=/absolute/path/to/model.ckpt partition=test
+```
+
+The command prints both rounded tables and writes `classification.txt`,
+`explanation.txt`, `per_class.csv`, `<partition>_predictions.csv`,
+`predictions.parquet`, `cam_values.npz`, `explanation_metrics.csv`, `errors.csv`,
+`overview.json`, and `provenance.json`. A checkpoint under
+`logs/train/runs/<datetime>/checkpoints/` maps to
+`logs/analyze/runs/<datetime>/`; multirun trials use `<datetime>-<trial>` to
+remain distinct. Other checkpoint layouts fall back to the checkpoint stem.
+The provenance file records checkpoint and processed-dataset hashes, evaluation
+policy, model hyperparameters, and software versions. Override `use_cache=false`
+to force recomputation.
+
+`cam_values.npz` is safe to load with `numpy.load(..., allow_pickle=False)`. Its
+`values` array has shape `[total_atoms, classes]`; `offsets[i]:offsets[i + 1]`
+selects molecule `i`. The archive also stores `smiles`, `class_names`, the
+separate output `bias`, and whether that bias was distributed into atom scores.
+The packed `masks` array has the same shape as `values` and stores the
+SMARTS-derived atom references needed for offline molecule reports.
+`predictions.parquet` contains the dataset index and SMILES plus target, logit,
+sigmoid probability, and thresholded prediction columns for every class.
+`explanation_metrics.csv` has one row per molecule/class pair; plausibility
+metrics are blank unless the target is positive and its SMARTS mask is non-empty.
+`errors.csv` is the filtered false-positive/false-negative view, including the
+probability and distance from the fixed 0.5 threshold.
+
+Both maintained notebooks call `load_analysis_run()`. With no argument it loads
+the latest complete directory under `logs/analyze/runs/`; pass a training
+datetime such as `2026-07-14_20-05-26` to pin a run. The notebooks do not load a
+checkpoint, rebuild a dataset, or rerun inference.
 
 In headless environments, Matplotlib may warn that its default cache directory
 is unwritable. Point it to a temporary writable directory before starting
@@ -283,8 +335,8 @@ export MPLCONFIGDIR=/tmp/matplotlib
 Run these from the repository root:
 
 ```bash
-.venv/bin/python -m compileall -q src notebooks
-.venv/bin/ruff check src tests notebooks/*.py
+.venv/bin/python -m compileall -q src
+.venv/bin/ruff check src tests
 .venv/bin/pytest
 .venv/bin/ames-train --cfg job print_config=false
 ```
