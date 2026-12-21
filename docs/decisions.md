@@ -7,7 +7,13 @@ This file records deliberate choices that might otherwise look accidental.
 ### Preserve the existing split
 
 The task is in-distribution functional-group prediction. Exact and canonical
-SMILES do not overlap across splits, and label prevalence is stable. A scaffold
+SMILES do not overlap across splits, and label prevalence is stable. Stereoisomers
+do overlap: 164 test and 64 validation molecules have a training molecule with
+the same stereo-free SMILES and identical labels. `ames-analyze` flags them
+(`train_stereo_overlap`) and reports every split also without them. On the July
+2026 checkpoint the effect on test macro F1 is below 0.001. Re-split by
+stereo-free SMILES if a reviewer or a larger effect requires it; that needs
+retraining. A scaffold
 split answers a different generalization question and is not required for the
 current claim. Revisit only if the project begins claiming transfer to novel
 chemical cores.
@@ -18,12 +24,21 @@ The inclusive fixed threshold is simple, reproducible, and consistently used
 by training metrics, evaluation, dashboards, and prediction export. Add
 validation-selected thresholds only as a clearly labelled secondary analysis.
 
-### Keep self contribution disabled by default
+### Name the paper model in an experiment config
 
-Existing checkpoints and published/presentation results use the legacy
-neighbour-only `MixConv` initialization. `self_contribution=true` is available
-for a controlled retraining experiment after SMARTS corrections. The residual
-adds no parameters, so old state dictionaries remain compatible.
+The reported July 2026 checkpoint uses `self_contribution=true`.
+`config/experiment/paper.yaml` records the paper settings; the plain default
+keeps `self_contribution=false` as the ablation baseline. Because the residual
+adds no parameters, both architectures share state-dict keys. Evaluation and
+analysis therefore always build the model from checkpoint hyperparameters, and
+resuming training checks the configured architecture against the checkpoint.
+
+### Let early stopping set the training length
+
+`max_epochs` is 100. The July run hit the old limit of 30 with validation loss
+still falling, so its result depended on the epoch budget. With a larger limit,
+early stopping on `val/f1` (patience 8) decides, which keeps seed variation
+about the model rather than about truncation.
 
 ### Preserve sum pooling
 
@@ -55,37 +70,35 @@ W&B-specific configuration and cleanup were intentionally removed.
 
 `ames-analyze` never scans training runs for a preferred checkpoint. The caller
 must provide `ckpt_path`; the command hashes that checkpoint and the processed
-dataset in `provenance.json`. Automatic best-checkpoint discovery remains an
-interactive convenience in `ames.analysis.runtime`, not a reproducible analysis
-policy. Analysis owns the selected partition's prediction and CAM exports;
+dataset in `provenance.json`. There is no automatic best-checkpoint discovery:
+with seeds and ablations it can pick a model with a different architecture. Analysis owns the selected partition's prediction and CAM exports;
 `ames-eval` remains a test-metric command. The analysis run name is derived from
 the checkpoint's training run datetime, with a trial suffix for multiruns, so
 training and analysis artifacts can be matched directly.
 
-## Pending external input
+### Separate functional-group detection from atom references
 
-Chemists are auditing the SMARTS definitions, especially amine, carboxylic
-amide, and nitro semantics. Do not patch these patterns speculatively.
-
-When corrected patterns arrive:
-
-1. record their provenance and intended atom boundary;
-2. update the ordered mapping without changing class order;
-3. bump `MolDataset.CACHE_VERSION`;
-4. rebuild all splits;
-5. recompute label-mask coverage;
-6. regenerate molecule dashboards and dataset reports;
-7. compare legacy CAM first, then optionally retrain with self contribution.
+The provider's extended SMARTS generated molecule labels with RDKit after
+`Chem.AddHs`; they are detection rules, not atom-boundary definitions. Version
+4 keeps those rules unchanged and uses the provider's core SMARTS for
+heavy-atom explanation masks. Core matches are gated by an overlapping valid
+extended match, and temporary hydrogens never enter the graph mask. This
+reproduces every supplied label and gives 100% positive-label mask coverage.
 
 ## Known sharp edges
 
-- `ames.analysis.runtime.load_best_checkpoint()` compares recorded validation
-  scores. Scores from runs using different metric definitions are not directly
-  comparable; use an explicit checkpoint in that case.
-- PyG cache invalidation is manual.
+- PyG cache invalidation follows a fingerprint of SMARTS, vocabularies, and
+  preprocessing source. Inputs outside it (such as the RDKit version) still need
+  a manual `CACHE_VERSION` bump.
+- The core-mask gate accepts a core match that shares any atom with a detection
+  match. In 8 training and 1 validation molecule (alpha-keto esters and acids)
+  an ester or acid carbonyl enters the ketone mask. Test is not affected. Fix
+  before the next retraining by gating on the central atom.
+- Training runs are not bitwise reproducible (`deterministic: false`, GPU
+  mixed precision, scatter-add). Report seed variation, not exact repeats.
 - Feature vocabularies intentionally fail on unsupported chemistry.
-- SMARTS plausibility is conditional on a non-empty reference mask; coverage
-  must accompany it.
+- A non-empty reference is guaranteed for every positive label by the version-4
+  preprocessing contract; lower coverage signals stale or invalid artifacts.
 - CAM bias is separated from atom evidence by default because it is a
   class-level baseline, not chemical evidence. Legacy uniform allocation is
   available with `distribute_bias=True`.

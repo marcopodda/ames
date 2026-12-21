@@ -12,7 +12,15 @@ def classify_logits(logits: torch.Tensor) -> torch.Tensor:
 
 
 class MixConv(MessagePassing):
-    """Mixes nodes and edge features."""
+    """Mixes node and edge features in the first message-passing step.
+
+    Without ``self_contribution`` an atom's own features never enter its
+    output: each node is the transformed sum of its neighbours' projected
+    features and bond features. Atom-level evidence can then sit on a
+    neighbour of the atom that carries the information (for example the carbon
+    next to a terminal halogen). ``self_contribution=True`` adds the node's own
+    projected features as a parameter-free residual.
+    """
 
     def __init__(
         self,

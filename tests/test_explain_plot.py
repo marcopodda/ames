@@ -22,6 +22,16 @@ def test_highlight_atoms_draws_multiclass_outline_rings():
     assert "#FF7F0E" in svg
 
 
+def test_highlight_atoms_draws_binary_reference_without_opacity_encoding():
+    mol = Chem.MolFromSmiles("CCO")
+    reference = torch.zeros((3, 10))
+    reference[0, 1] = 1
+
+    svg = highlight_atoms(mol, reference, encode_magnitude=False)
+
+    assert "#FF7F0E" in svg
+
+
 def test_render_explanation_builds_self_contained_scientific_dashboard():
     importances = torch.zeros((3, 10))
     results = {
@@ -41,17 +51,18 @@ def test_render_explanation_builds_self_contained_scientific_dashboard():
         "jaccard": 1.0,
         "sparsity": 0.9,
     }
+    ground_truth = torch.zeros((3, 10))
+    ground_truth[2, 9] = 1
 
-    dashboard = render_explanation(results, metrics)
+    dashboard = render_explanation(results, metrics, ground_truth)
 
     assert dashboard.count("ames-card") >= 3
     assert "INDEX&nbsp;&nbsp;7" in dashboard
-    assert "Ground truth" in dashboard
-    assert "Model prediction" in dashboard
+    assert "Ground truth" not in dashboard
+    assert "Model prediction" not in dashboard
     assert dashboard.count('<div class="ames-chip-list">') == 2
-    assert "grid-template-rows:auto auto" in dashboard
-    assert ".ames-label-group:first-child { grid-row:1; }" in dashboard
-    assert ".ames-label-group:nth-child(2) { grid-row:2; }" in dashboard
+    assert "ames-labels" not in dashboard
+    assert "ames-panel-labels" in dashboard
     assert "target=" not in dashboard
     assert "Opacity represents magnitude" in dashboard
     assert "hydroxyl" in dashboard
@@ -60,11 +71,32 @@ def test_render_explanation_builds_self_contained_scientific_dashboard():
     assert "aspect-ratio:8/9" in dashboard
     assert "ames-side" in dashboard
     assert "grid-template-columns:1fr 1fr" in dashboard
+    assert "Model evidence" in dashboard
+    assert "RDKit SMARTS reference" in dashboard
+    assert "Binary atom membership" in dashboard
+    assert "Opacity encodes positive CAM magnitude" in dashboard
     assert "@media print" in dashboard
 
 
+def test_render_explanation_identifies_empty_rdkit_reference():
+    results = {
+        "smiles": "CCO",
+        "true": [0] * 10,
+        "pred": [0] * 10,
+        "imp": torch.zeros((3, 10)),
+    }
+
+    dashboard = render_explanation(results, ground_truth=torch.zeros((3, 10)))
+
+    assert "No RDKit SMARTS atom match" in dashboard
+
+
 def test_export_explanation_writes_renderer_output(tmp_path, monkeypatch):
-    monkeypatch.setattr(visualization, "render_explanation", lambda results, metrics: "dashboard")
+    monkeypatch.setattr(
+        visualization,
+        "render_explanation",
+        lambda results, metrics, ground_truth: "dashboard",
+    )
     captured = {}
 
     def fake_png(dashboard, **kwargs):
@@ -82,7 +114,11 @@ def test_export_explanation_writes_renderer_output(tmp_path, monkeypatch):
 
 
 def test_export_explanation_supports_svg(tmp_path, monkeypatch):
-    monkeypatch.setattr(visualization, "render_explanation", lambda results, metrics: "dashboard")
+    monkeypatch.setattr(
+        visualization,
+        "render_explanation",
+        lambda results, metrics, ground_truth: "dashboard",
+    )
     monkeypatch.setattr(visualization, "html_to_svg", lambda dashboard, **kwargs: b"<svg/>")
     output_path = tmp_path / "explanation.svg"
 

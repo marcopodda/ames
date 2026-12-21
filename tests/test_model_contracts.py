@@ -7,7 +7,12 @@ from torch_geometric.loader import DataLoader
 from ames.datamodule.features import from_smiles
 from ames.explain.cam import cam, compute_importances
 from ames.modules.conv import MixConv, classify_logits
-from ames.modules.model import Model, build_metrics, complete_mp_params
+from ames.modules.model import (
+    Model,
+    build_metrics,
+    complete_mp_params,
+    require_matching_architecture,
+)
 
 
 def make_model(*, scheduler=False):
@@ -87,17 +92,6 @@ def test_prediction_threshold_is_inclusive_at_half_probability():
     assert classify_logits(logits).tolist() == [False, True, True]
 
 
-def test_predict_step_returns_serializable_rows():
-    batch = Batch.from_data_list([from_smiles("CCO"), from_smiles("c1ccccc1")])
-    model = make_model()
-
-    rows = model.predict_step(batch, batch_idx=0, dataloader_idx=0)
-
-    assert [row[0] for row in rows] == ["CCO", "c1ccccc1"]
-    assert all(len(row) == 11 for row in rows)
-    assert all(value in (0, 1) for row in rows for value in row[1:])
-
-
 def test_scheduler_monitors_validation_loss():
     configuration = make_model(scheduler=True).configure_optimizers()
 
@@ -160,3 +154,36 @@ def test_cam_preserves_model_state_and_returns_portable_results():
     assert results["imp"].device.type == "cpu"
     torch.testing.assert_close(results["imp"].sum(dim=0) + results["bias"], expected_logits[0])
     torch.testing.assert_close(results["logits"], expected_logits[0])
+
+
+def save_model_checkpoint(path, *, self_contribution):
+    model = Model(
+        mp_params={"num_layers": 1, "dim_embedding": 8, "self_contribution": self_contribution},
+        opt_params={"lr": 1e-3},
+        sched_params=None,
+    )
+    torch.save({"hyper_parameters": dict(model.hparams), "state_dict": model.state_dict()}, path)
+    return model
+
+
+def test_architecture_check_rejects_a_parameter_free_difference(tmp_path):
+    checkpoint = tmp_path / "model.ckpt"
+    save_model_checkpoint(checkpoint, self_contribution=True)
+
+    require_matching_architecture(
+        {"num_layers": 1, "dim_embedding": 8, "self_contribution": True}, checkpoint
+    )
+    with pytest.raises(ValueError, match="self_contribution"):
+        require_matching_architecture({"num_layers": 1, "dim_embedding": 8}, checkpoint)
+
+
+def test_checkpoint_loading_restores_the_saved_architecture(tmp_path):
+    batch = Batch.from_data_list([from_smiles("CCO"), from_smiles("c1ccccc1")])
+    checkpoint = tmp_path / "model.ckpt"
+    model = save_model_checkpoint(checkpoint, self_contribution=True)
+    torch.save({**torch.load(checkpoint, weights_only=False), "pytorch-lightning_version": "2.6.0"}, checkpoint)
+
+    loaded = Model.load_from_checkpoint(checkpoint, weights_only=False)
+
+    assert loaded.mpnet.mix.self_contribution is True
+    torch.testing.assert_close(loaded.eval()(batch), model.eval()(batch))

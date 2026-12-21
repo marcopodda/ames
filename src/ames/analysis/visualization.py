@@ -41,14 +41,24 @@ METRIC_LABELS = {
 }
 
 
-def highlight_atoms(mol, importances):
-    """Draw positive per-class CAM contributions as segmented atom rings."""
+def highlight_atoms(mol, importances, *, encode_magnitude=True):
+    """Draw per-class values as segmented atom rings.
+
+    CAM contributions use opacity to encode positive magnitude. Binary SMARTS
+    references use fully opaque rings so they read as membership rather than a
+    second attribution score.
+    """
     values = torch.as_tensor(importances).detach().cpu().clamp_min(0)
-    values = values / values.max().clamp_min(1e-8)
+    if encode_magnitude:
+        values = values / values.max().clamp_min(1e-8)
     atom_colors = {}
     atom_radii = {}
     for atom, row in enumerate(values):
-        colors = [(*PALETTE[label], 0.4 + 0.6 * value.item()) for label, value in enumerate(row) if value > 0]
+        colors = [
+            (*PALETTE[label], 0.4 + 0.6 * value.item() if encode_magnitude else 1.0)
+            for label, value in enumerate(row)
+            if value > 0
+        ]
         if colors:
             atom_colors[atom] = colors
             atom_radii[atom] = 0.4
@@ -68,7 +78,7 @@ def highlight_atoms(mol, importances):
     return svg[svg.index("<svg") :]
 
 
-def render_explanation(results, metrics=None):
+def render_explanation(results, metrics=None, ground_truth=None):
     """Return a self-contained HTML dashboard for a CAM explanation.
 
     Display the returned string with ``IPython.display.HTML``. Use
@@ -76,6 +86,10 @@ def render_explanation(results, metrics=None):
     """
     mol = dm.to_mol(results["smiles"])
     svg = highlight_atoms(mol, results["imp"])
+    reference = None
+    if ground_truth is not None:
+        reference_values = torch.as_tensor(ground_truth).detach().cpu()
+        reference = highlight_atoms(mol, reference_values, encode_magnitude=False)
     index = (
         f'<span class="ames-index">INDEX&nbsp;&nbsp;{escape(str(results["index"]))}</span>'
         if "index" in results
@@ -120,18 +134,8 @@ def render_explanation(results, metrics=None):
   padding:7px 11px; color:#53606d; background:#e5ebf0; border-radius:999px;
   font-size:12px; font-weight:750; letter-spacing:.05em;
 }}
-.ames-labels {{
-  display:grid; grid-template-columns:1fr; grid-template-rows:auto auto;
-  width:max-content; max-width:100%; gap:7px; margin:10px auto 12px;
-}}
-.ames-label-group:first-child {{ grid-row:1; }}
-.ames-label-group:nth-child(2) {{ grid-row:2; }}
-.ames-label-group {{ display:grid; grid-template-columns:145px minmax(0,1fr); gap:10px; align-items:center; }}
-.ames-chip-list {{ display:flex; flex-wrap:wrap; gap:7px; align-items:center; }}
-.ames-label-title {{
-  text-align:right; white-space:nowrap; color:#778491; font-size:11px; font-weight:750;
-  letter-spacing:.09em; text-transform:uppercase;
-}}
+.ames-panel-labels {{ min-height:32px; margin:10px 0 0; text-align:center; }}
+.ames-chip-list {{ display:flex; flex-wrap:wrap; justify-content:center; gap:7px; align-items:center; }}
 .ames-chip {{
   padding:3px 8px; border:1px solid currentColor; border-radius:999px;
   background:rgba(255,255,255,.72); font-size:13px; font-weight:650;
@@ -143,8 +147,17 @@ def render_explanation(results, metrics=None):
   border-radius:9px; box-shadow:0 5px 15px rgba(43,57,72,.045);
 }}
 .ames-card h3 {{ margin:0 0 17px; font-size:18px; font-weight:700; }}
-.ames-molecule {{ display:grid; place-items:center; height:290px; }}
-.ames-molecule svg {{ width:100%; height:auto; max-height:280px; }}
+.ames-molecule-grid {{ display:grid; grid-template-columns:1fr 1fr; gap:14px; }}
+.ames-molecule-panel {{ min-width:0; display:grid; grid-template-rows:auto 1fr auto; }}
+.ames-panel-title {{
+  margin:0; text-align:center; color:#53606d; font-size:12px; font-weight:750;
+  letter-spacing:.065em; text-transform:uppercase;
+}}
+.ames-molecule {{ display:grid; place-items:center; height:255px; }}
+.ames-molecule svg {{ width:100%; height:auto; max-height:245px; }}
+.ames-reference-status {{
+  min-height:17px; margin:0; text-align:center; color:var(--muted); font-size:11px;
+}}
 .ames-legend {{ list-style:none; margin:0; padding:0; display:grid; grid-template-columns:1fr 1fr; gap:11px 18px; }}
 .ames-legend li {{ display:flex; align-items:center; gap:9px; color:#35414d; font-size:15px; }}
 .ames-legend i {{ width:10px; height:10px; flex:none; border-radius:50%; background:var(--class-color); }}
@@ -164,9 +177,9 @@ def render_explanation(results, metrics=None):
   .ames-dashboard {{ aspect-ratio:8/9; }}
 }}
 @media (max-width:560px) {{
-  .ames-labels {{ width:100%; }} .ames-label-group {{ grid-template-columns:1fr; }}
-  .ames-label-title {{ text-align:left; }}
   .ames-legend {{ grid-template-columns:1fr; }}
+  .ames-molecule-grid {{ grid-template-columns:1fr; }}
+  .ames-molecule {{ height:210px; }}
 }}
 @media print {{
   .ames-dashboard {{ max-width:none; padding:10px; background:white; border:0; box-shadow:none; }}
@@ -179,12 +192,10 @@ def render_explanation(results, metrics=None):
     <h2 class="ames-smiles">{escape(results["smiles"])}</h2>
     {index}
   </header>
-  <div class="ames-labels">
-    {_labels("Ground truth", results["true"])}
-    {_labels("Model prediction", results["pred"])}
-  </div>
   <div class="ames-main">
-    <article class="ames-card"><div class="ames-molecule">{svg}</div></article>
+    <article class="ames-card">
+      {_molecule_panels(svg, reference, ground_truth, results["true"], results["pred"])}
+    </article>
     <div class="ames-side">
       <aside class="ames-card"><h3>Functional groups</h3><ul class="ames-legend">{legend}</ul></aside>
       <aside class="ames-card"><h3>Plausibility</h3><div class="ames-metrics">{metric_rows}</div></aside>
@@ -196,17 +207,17 @@ def render_explanation(results, metrics=None):
     return dashboard
 
 
-def export_explanation(results, metrics, output_path):
+def export_explanation(results, metrics, output_path, *, ground_truth=None):
     """Render an explanation dashboard to an exact 8:9 PNG or SVG."""
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    dashboard = render_explanation(results, metrics)
+    dashboard = render_explanation(results, metrics, ground_truth)
     slide_css = """
     <style>
     html,body{width:800px;height:900px;overflow:hidden}
     .ames-dashboard{width:800px;height:900px;max-width:none;margin:0!important;padding:18px;
       border:0;border-radius:0;box-shadow:none}
-    .ames-molecule{height:290px}.ames-molecule svg{max-height:280px}
+    .ames-molecule{height:255px}.ames-molecule svg{max-height:245px}
     .ames-card{padding:14px}.ames-note{margin-top:6px}
     </style>
     """
@@ -319,15 +330,39 @@ def html_to_svg(dashboard, *, page_size):
         return svg_path.read_bytes()
 
 
-def _labels(title, values):
+def _panel_labels(values):
     chips = "".join(
         f'<span class="ames-chip" style="color:{_color(index)}">{escape(name.replace("_", " "))}</span>'
         for index, name in enumerate(settings.SMARTS_NAMES)
         if bool(values[index])
     )
     return (
-        f'<div class="ames-label-group"><span class="ames-label-title">{title}</span>'
-        f'<div class="ames-chip-list">{chips or "none"}</div></div>'
+        f'<div class="ames-panel-labels"><div class="ames-chip-list">'
+        f'{chips or "none"}</div></div>'
+    )
+
+
+def _molecule_panels(cam_svg, reference_svg, ground_truth, true_labels, predictions):
+    if reference_svg is None:
+        return f'<div class="ames-molecule">{cam_svg}</div>'
+
+    has_reference = bool(torch.as_tensor(ground_truth).any())
+    status = "Binary atom membership" if has_reference else "No RDKit SMARTS atom match"
+    return (
+        '<div class="ames-molecule-grid">'
+        '<section class="ames-molecule-panel">'
+        '<h3 class="ames-panel-title">Model evidence</h3>'
+        f'{_panel_labels(predictions)}'
+        f'<div class="ames-molecule">{cam_svg}</div>'
+        '<p class="ames-reference-status">Opacity encodes positive CAM magnitude</p>'
+        '</section>'
+        '<section class="ames-molecule-panel">'
+        '<h3 class="ames-panel-title">RDKit SMARTS reference</h3>'
+        f'{_panel_labels(true_labels)}'
+        f'<div class="ames-molecule">{reference_svg}</div>'
+        f'<p class="ames-reference-status">{status}</p>'
+        '</section>'
+        '</div>'
     )
 
 

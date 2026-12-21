@@ -18,9 +18,23 @@ SMARTS = {
     "hydroxyl": "[#6&!$([CX4]([OH1])[#8,#16,#7,#15])&!$([CX3]([OH1])=[OX1,SX1,NH2,C])][OH1]",
 }
 
+CORE_SMARTS = {
+    "halide": "[F,Cl,Br,I]",
+    "amine": "[NX3]",
+    "carboxylic_esters": "[CX3](=[OX1])[OX2][#6]",
+    "ketone": "[CX3](=[OX1])",
+    "ether": "[#6][OX2][#6]",
+    "carboxylic_acid": "[CX3](=[OX1])[OX2H1]",
+    "arene": "c1ccccc1",
+    "carboxylic_amides": "[CX3](=[OX1])[NX3]",
+    "nitro": "[NX3+](=[OX1])[O-]",
+    "hydroxyl": "[OX2H1]",
+}
 
 SMARTS_NAMES = tuple(SMARTS)
 NUM_LABELS = len(SMARTS_NAMES)
+if tuple(CORE_SMARTS) != SMARTS_NAMES:
+    raise ValueError("core SMARTS must use the canonical functional-group order")
 
 
 def environment_path(key: str, default_path: Path) -> Path:

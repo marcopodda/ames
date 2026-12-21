@@ -1,9 +1,13 @@
-"""Dataset-wide evaluation and plain-text reporting helpers."""
+"""Dataset-wide evaluation and plain-text reporting helpers.
 
-import hashlib
-import json
+Evaluation has two steps. ``run_model`` makes one model pass and returns
+row-level artifacts: predictions, packed CAM values, and one explanation row
+per molecule/class pair. ``summarize`` turns those rows into per-class tables
+and an overview, for all molecules or for a subset. The scoring step does not
+depend on how atom scores were produced.
+"""
+
 from math import isfinite
-from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -15,43 +19,28 @@ from torch_geometric.loader import DataLoader
 from torch_geometric.nn import global_add_pool
 
 from ames import settings
-from ames.explain import metrics as metrics_module
 from ames.explain.metrics import PLAUSIBILITY_METRICS, plausibility_metrics
 from ames.modules.conv import classify_logits
 
+# Hard top-k metrics use k = reference size, so precision = recall = F1 for
+# every pair and Jaccard = F1 / (2 - F1). Reports show the F1 value once.
+SUMMARY_EXPLANATION_METRICS = ("roc_auc", "average_precision", "f1")
 
-def evaluate_dataset(
-    model,
-    dataset,
-    *,
-    batch_size=512,
-    device=None,
-    distribute_bias=False,
-    cache_path=None,
-    return_artifacts=False,
-):
-    """Evaluate classification and CAM plausibility with one model pass per batch.
 
-    Explanation metrics are averaged over positive molecule/output pairs with a
-    non-empty SMARTS mask. ``mask_coverage`` is therefore required context: low
-    coverage points to the annotation SMARTS before it points to CAM.
+def resolve_device(device=None) -> torch.device:
+    if device is None:
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(device)
+
+
+def run_model(model, dataset, *, batch_size=512, device=None, distribute_bias=False):
+    """Run one model pass and return predictions, CAM data, rows, and timing.
+
+    Explanation rows exist for every molecule/class pair. Plausibility values
+    are present only for positive labels with a non-empty core mask.
     """
     started = perf_counter()
-    device = torch.device(
-        "cuda" if device is None and torch.cuda.is_available() else device or "cpu"
-    )
-    cache_path = Path(cache_path) if cache_path is not None else None
-    cache_key = _evaluation_cache_key(model, dataset, device, distribute_bias)
-    if cache_path is not None and (cached := _load_cached_results(cache_path, cache_key)):
-        overview, table, prediction_table, cam_data, explanation_details = cached
-        overview["computed_evaluation_seconds"] = overview.get("evaluation_seconds", np.nan)
-        overview["cache_hit"] = True
-        overview["cache_load_seconds"] = perf_counter() - started
-        overview["evaluation_seconds"] = overview["cache_load_seconds"]
-        if return_artifacts:
-            return overview, table, prediction_table, cam_data, explanation_details
-        return overview, table
-
+    device = resolve_device(device)
     model = model.to(device).eval()
     loader = DataLoader(
         dataset,
@@ -62,12 +51,7 @@ def evaluate_dataset(
     targets, predictions, logits_values, probabilities = [], [], [], []
     smiles, cam_values, cam_masks, explanation_rows = [], [], [], []
     cam_offsets = [0]
-    metric_sums = np.zeros((len(settings.SMARTS_NAMES), len(PLAUSIBILITY_METRICS)))
-    metric_counts = np.zeros_like(metric_sums, dtype=int)
-    positive_counts = np.zeros(len(settings.SMARTS_NAMES), dtype=int)
-    matched_counts = np.zeros(len(settings.SMARTS_NAMES), dtype=int)
     inference_seconds = 0.0
-    metrics_seconds = 0.0
 
     with torch.inference_mode():
         for batch in loader:
@@ -84,7 +68,6 @@ def evaluate_dataset(
             _synchronize(device)
             inference_seconds += perf_counter() - inference_started
 
-            metrics_started = perf_counter()
             batch_targets = batch.y.detach().cpu().numpy()
             batch_logits = logits.detach().cpu().numpy()
             batch_probabilities = torch.sigmoid(logits).detach().cpu().numpy()
@@ -104,43 +87,17 @@ def evaluate_dataset(
 
             for graph_index in range(batch.num_graphs):
                 start, stop = pointers[graph_index : graph_index + 2]
-                graph_mask = masks[start:stop]
-                graph_importance = importances[start:stop]
-                graph_target = batch_targets[graph_index].astype(bool)
-                positive_counts += graph_target
-                eligible = np.flatnonzero(graph_target & graph_mask.any(axis=0))
-                graph_scores = {}
-                for class_index in eligible:
-                    matched_counts[class_index] += 1
-                    scores = plausibility_metrics(
-                        graph_mask[:, class_index], graph_importance[:, class_index]
+                explanation_rows.extend(
+                    explanation_rows_for_graph(
+                        molecule_index=molecule_offset + graph_index,
+                        smiles=batch.smiles[graph_index],
+                        mask=masks[start:stop],
+                        importances=importances[start:stop],
+                        target=batch_targets[graph_index],
+                        prediction=batch_predictions[graph_index],
+                        probability=batch_probabilities[graph_index],
                     )
-                    graph_scores[class_index] = scores
-                    values = np.asarray([scores[name] for name in PLAUSIBILITY_METRICS])
-                    valid = np.isfinite(values)
-                    metric_sums[class_index, valid] += values[valid]
-                    metric_counts[class_index, valid] += 1
-                molecule_index = molecule_offset + graph_index
-                for class_index, class_name in enumerate(settings.SMARTS_NAMES):
-                    scores = graph_scores.get(class_index, {})
-                    explanation_rows.append({
-                        "molecule_index": molecule_index,
-                        "smiles": batch.smiles[graph_index],
-                        "class": class_name,
-                        "target": int(batch_targets[graph_index, class_index]),
-                        "prediction": int(batch_predictions[graph_index, class_index]),
-                        "probability": float(
-                            batch_probabilities[graph_index, class_index]
-                        ),
-                        "num_atoms": int(stop - start),
-                        "reference_atoms": int(graph_mask[:, class_index].sum()),
-                        "smarts_match": bool(graph_mask[:, class_index].any()),
-                        **{
-                            name: scores.get(name, np.nan)
-                            for name in PLAUSIBILITY_METRICS
-                        },
-                    })
-            metrics_seconds += perf_counter() - metrics_started
+                )
 
     targets = np.concatenate(targets).astype(int)
     predictions = np.concatenate(predictions).astype(int)
@@ -155,7 +112,6 @@ def evaluate_dataset(
         prediction_table[f"logit_{name}"] = logits_values[:, class_index]
         prediction_table[f"probability_{name}"] = probabilities[:, class_index]
         prediction_table[f"prediction_{name}"] = predictions[:, class_index]
-    explanation_details = pd.DataFrame(explanation_rows)
     cam_data = {
         "values": np.concatenate(cam_values),
         "masks": np.concatenate(cam_masks),
@@ -165,71 +121,122 @@ def evaluate_dataset(
         "bias": model.mpnet.out.bias.detach().cpu().numpy().astype(np.float32),
         "distribute_bias": np.asarray(distribute_bias),
     }
+    timing = {
+        "device": str(device),
+        "batch_size": batch_size,
+        "inference_seconds": inference_seconds,
+        "evaluation_seconds": perf_counter() - started,
+    }
+    return prediction_table, cam_data, pd.DataFrame(explanation_rows), timing
+
+
+def explanation_rows_for_graph(
+    *, molecule_index, smiles, mask, importances, target, prediction, probability
+):
+    """Return one row per class with plausibility values for eligible pairs."""
     rows = []
-    for index, name in enumerate(settings.SMARTS_NAMES):
-        target, prediction = targets[:, index], predictions[:, index]
+    for class_index, class_name in enumerate(settings.SMARTS_NAMES):
+        class_mask = mask[:, class_index]
+        eligible = bool(target[class_index]) and bool(class_mask.any())
+        scores = (
+            plausibility_metrics(class_mask, importances[:, class_index]) if eligible else {}
+        )
+        rows.append({
+            "molecule_index": molecule_index,
+            "smiles": smiles,
+            "class": class_name,
+            "target": int(target[class_index]),
+            "prediction": int(prediction[class_index]),
+            "probability": float(probability[class_index]),
+            "num_atoms": len(class_mask),
+            "reference_atoms": int(class_mask.sum()),
+            "smarts_match": bool(class_mask.any()),
+            **{name: scores.get(name, np.nan) for name in PLAUSIBILITY_METRICS},
+        })
+    return rows
+
+
+def summarize(predictions, explanation_metrics, *, molecules=None):
+    """Return the per-class table and overview for all molecules or a subset.
+
+    ``molecules`` is an optional boolean array over ``predictions`` rows.
+    Classification summaries are class macros. Explanation summaries are
+    reported both as class macros and as means over molecule/class pairs.
+    """
+    selected = (
+        np.ones(len(predictions), dtype=bool) if molecules is None else np.asarray(molecules, bool)
+    )
+    if selected.shape != (len(predictions),):
+        raise ValueError("molecules must be a boolean array with one value per prediction row")
+    chosen = predictions.loc[selected, "molecule_index"]
+    predictions = predictions.loc[selected]
+    details = explanation_metrics[explanation_metrics["molecule_index"].isin(chosen)]
+
+    rows = []
+    for name in settings.SMARTS_NAMES:
+        target = predictions[f"target_{name}"].to_numpy(dtype=int)
+        prediction = predictions[f"prediction_{name}"].to_numpy(dtype=int)
+        class_rows = details[details["class"] == name]
+        positive = class_rows["target"] == 1
+        matched = class_rows[positive & class_rows["smarts_match"].astype(bool)]
+        positives = int(target.sum())
         row = {
             "class": name.replace("_", " ").title(),
-            "positives": int(positive_counts[index]),
-            "smarts_matches": int(matched_counts[index]),
-            "mask_coverage": (
-                matched_counts[index] / positive_counts[index]
-                if positive_counts[index]
-                else np.nan
-            ),
+            "positives": positives,
+            "smarts_matches": len(matched),
+            "mask_coverage": len(matched) / positives if positives else np.nan,
             "classification_accuracy": accuracy_score(target, prediction),
             "classification_f1": f1_score(target, prediction, zero_division=0.0),
             "classification_precision": precision_score(target, prediction, zero_division=0.0),
             "classification_recall": recall_score(target, prediction, zero_division=0.0),
         }
-        row.update({
-            metric: (
-                metric_sums[index, metric_index] / metric_counts[index, metric_index]
-                if metric_counts[index, metric_index]
-                else np.nan
-            )
-            for metric_index, metric in enumerate(PLAUSIBILITY_METRICS)
-        })
+        row.update({metric: _nanmean(matched[metric]) for metric in PLAUSIBILITY_METRICS})
         rows.append(row)
-
     table = pd.DataFrame(rows)
+
+    pairs = details[(details["target"] == 1) & details["smarts_match"].astype(bool)]
     overview = {
-        "molecules": len(dataset),
-        "positive_labels": int(positive_counts.sum()),
-        "smarts_matches": int(matched_counts.sum()),
-        "mask_coverage": float(matched_counts.sum() / positive_counts.sum()),
+        "molecules": int(selected.sum()),
+        "positive_labels": int(table["positives"].sum()),
+        "smarts_matches": int(table["smarts_matches"].sum()),
+        "mask_coverage": _ratio(table["smarts_matches"].sum(), table["positives"].sum()),
         "classification_accuracy": _nanmean(table["classification_accuracy"]),
         "classification_f1": _nanmean(table["classification_f1"]),
         "classification_precision": _nanmean(table["classification_precision"]),
         "classification_recall": _nanmean(table["classification_recall"]),
-        "explanation_f1": _weighted_mean(table["f1"], table["smarts_matches"]),
-        "explanation_roc_auc": _weighted_mean(table["roc_auc"], table["smarts_matches"]),
-        "device": str(device),
-        "batch_size": batch_size,
-        "inference_seconds": inference_seconds,
-        "metrics_seconds": metrics_seconds,
-        "evaluation_seconds": perf_counter() - started,
-        "cache_hit": False,
     }
-    if cache_path is not None:
-        _save_cached_results(
-            cache_path,
-            cache_key,
-            overview,
-            table,
-            prediction_table,
-            cam_data,
-            explanation_details,
-        )
-    if return_artifacts:
-        return overview, table, prediction_table, cam_data, explanation_details
+    for metric in SUMMARY_EXPLANATION_METRICS:
+        overview[f"explanation_{metric}_class_macro"] = _nanmean(table[metric])
+        overview[f"explanation_{metric}_pair_mean"] = _nanmean(pairs[metric])
     return overview, table
 
 
-def format_classification_report(overview, table, *, partition="test", tablefmt="rounded_grid"):
+def evaluate_dataset(
+    model,
+    dataset,
+    *,
+    batch_size=512,
+    device=None,
+    distribute_bias=False,
+    return_artifacts=False,
+):
+    """Run the model on a dataset and summarize all molecules."""
+    predictions, cam_data, explanation_metrics, timing = run_model(
+        model, dataset, batch_size=batch_size, device=device, distribute_bias=distribute_bias
+    )
+    overview, table = summarize(predictions, explanation_metrics)
+    overview.update(timing)
+    if return_artifacts:
+        return overview, table, predictions, cam_data, explanation_metrics
+    return overview, table
+
+
+def format_classification_report(
+    overview, table, *, partition="test", subset=None, tablefmt="rounded_grid"
+):
     """Return classification results as a compact tabulated report."""
     summary = [
-        ["Split", partition],
+        ["Split", _split_label(partition, subset)],
         ["Molecules", overview["molecules"]],
         ["Positive labels", overview["positive_labels"]],
         ["F1 (macro)", _format(overview["classification_f1"])],
@@ -267,17 +274,27 @@ def format_classification_report(overview, table, *, partition="test", tablefmt=
     )
 
 
-def format_explanation_report(overview, table, *, partition="test", tablefmt="rounded_grid"):
+def format_explanation_report(
+    overview, table, *, partition="test", subset=None, tablefmt="rounded_grid"
+):
     """Return CAM plausibility results as a compact tabulated report."""
     summary = [
-        ["Split", partition],
+        ["Split", _split_label(partition, subset)],
         ["Molecules", overview["molecules"]],
         ["Positive labels", overview["positive_labels"]],
-        ["SMARTS matches", overview["smarts_matches"]],
+        ["Core references", overview["smarts_matches"]],
         ["Coverage", _format_percent(overview["mask_coverage"])],
-        ["ROC AUC", _format(overview["explanation_roc_auc"])],
-        ["F1", _format(overview["explanation_f1"])],
     ]
+    for metric, label in (
+        ("roc_auc", "ROC AUC"),
+        ("average_precision", "AP"),
+        ("f1", "Top-k"),
+    ):
+        summary.append([
+            f"{label} (class macro / pair mean)",
+            f'{_format(overview[f"explanation_{metric}_class_macro"])} / '
+            f'{_format(overview[f"explanation_{metric}_pair_mean"])}',
+        ])
     rows = [
         [
             row["class"],
@@ -285,10 +302,8 @@ def format_explanation_report(overview, table, *, partition="test", tablefmt="ro
             int(row["smarts_matches"]),
             _format_percent(row["mask_coverage"]),
             _format(row["roc_auc"]),
+            _format(row["average_precision"]),
             _format(row["f1"]),
-            _format(row["precision"]),
-            _format(row["recall"]),
-            _format(row["jaccard"]),
         ]
         for _, row in table.iterrows()
     ]
@@ -302,23 +317,28 @@ def format_explanation_report(overview, table, *, partition="test", tablefmt="ro
                 headers=(
                     "Functional group",
                     "Count",
-                    "SMARTS match",
+                    "Core reference",
                     "Coverage",
                     "ROC AUC",
-                    "F1",
-                    "Precision",
-                    "Recall",
-                    "Jaccard",
+                    "AP",
+                    "Top-k",
                 ),
                 tablefmt=tablefmt,
             ),
             "",
             "Explanation values average molecule-level scores within each class and "
-            "include only positive labels with a non-empty SMARTS mask. Coverage is "
-            "the percentage of positive examples for which SMARTS matches at least "
-            "one atom.",
+            "include only positive labels with a non-empty provider-defined core "
+            "mask. Coverage is the percentage of positive examples with at least "
+            "one heavy-atom core reference. Class macro weights each class equally; "
+            "pair mean weights each molecule/class pair equally. Top-k selects as "
+            "many atoms as the reference holds (ties broken by atom index), so "
+            "top-k precision, recall, and F1 are the same value.",
         )
     )
+
+
+def _split_label(partition, subset):
+    return partition if subset is None else f"{partition} ({subset})"
 
 
 def _nanmean(values):
@@ -326,11 +346,8 @@ def _nanmean(values):
     return float(np.nanmean(values)) if values.size and np.isfinite(values).any() else np.nan
 
 
-def _weighted_mean(values, weights):
-    values = np.asarray(values, dtype=float)
-    weights = np.asarray(weights, dtype=float)
-    valid = np.isfinite(values) & (weights > 0)
-    return float(np.average(values[valid], weights=weights[valid])) if valid.any() else np.nan
+def _ratio(numerator, denominator):
+    return float(numerator / denominator) if denominator else np.nan
 
 
 def _format(value):
@@ -347,124 +364,9 @@ def _runtime_summary(overview):
     return [
         ["Device", overview["device"]],
         ["Evaluation time", f'{overview["evaluation_seconds"]:.2f} s'],
-        ["Cached", "yes" if overview.get("cache_hit") else "no"],
     ]
 
 
 def _synchronize(device):
     if device.type == "cuda":
         torch.cuda.synchronize(device)
-
-
-def _evaluation_cache_key(model, dataset, device, distribute_bias):
-    digest = hashlib.sha256(b"ames-dataset-evaluation-v1")
-    digest.update(Path(__file__).read_bytes())
-    digest.update(Path(metrics_module.__file__).read_bytes())
-    digest.update(str(device).encode())
-    digest.update(str(bool(distribute_bias)).encode())
-    digest.update(repr(tuple(settings.SMARTS_NAMES)).encode())
-
-    checkpoint = getattr(model, "analysis_checkpoint_path", None)
-    if checkpoint is not None and Path(checkpoint).is_file():
-        path = Path(checkpoint)
-        stat = path.stat()
-        digest.update(f"{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode())
-    else:
-        for name, value in model.state_dict().items():
-            digest.update(name.encode())
-            digest.update(value.detach().cpu().contiguous().numpy().tobytes())
-
-    for path in getattr(dataset, "processed_paths", ()):
-        path = Path(path)
-        stat = path.stat()
-        digest.update(f"{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode())
-    digest.update(str(len(dataset)).encode())
-    return digest.hexdigest()
-
-
-def _load_cached_results(path, expected_key):
-    if not path.is_file():
-        return None
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if payload.get("key") != expected_key:
-        return None
-    overview = {
-        name: np.nan if value is None else value
-        for name, value in payload["overview"].items()
-    }
-    cam_path = _cam_cache_path(path)
-    predictions_path = _cache_table_path(path, "predictions")
-    explanations_path = _cache_table_path(path, "explanations")
-    if not all(item.is_file() for item in (cam_path, predictions_path, explanations_path)):
-        return None
-    try:
-        with np.load(cam_path, allow_pickle=False) as archive:
-            if archive["cache_key"].item() != expected_key:
-                return None
-            cam_data = {
-                name: archive[name].copy()
-                for name in (
-                    "values",
-                    "masks",
-                    "offsets",
-                    "smiles",
-                    "class_names",
-                    "bias",
-                    "distribute_bias",
-                )
-            }
-    except (OSError, ValueError, KeyError):
-        return None
-    try:
-        predictions = pd.read_parquet(predictions_path)
-        explanation_details = pd.read_parquet(explanations_path)
-    except (OSError, ValueError):
-        return None
-    return (
-        overview,
-        pd.DataFrame(payload["table"]),
-        predictions,
-        cam_data,
-        explanation_details,
-    )
-
-
-def _save_cached_results(
-    path, key, overview, table, predictions, cam_data, explanation_details
-):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "key": key,
-        "overview": {
-            name: None if isinstance(value, float) and not isfinite(value) else value
-            for name, value in overview.items()
-        },
-        "table": json.loads(table.to_json(orient="records")),
-    }
-    cam_path = _cam_cache_path(path)
-    temporary_cam = cam_path.with_suffix(f"{cam_path.suffix}.tmp")
-    with temporary_cam.open("wb") as handle:
-        np.savez_compressed(handle, cache_key=np.asarray(key), **cam_data)
-    temporary_cam.replace(cam_path)
-    _write_cached_table(_cache_table_path(path, "predictions"), predictions)
-    _write_cached_table(_cache_table_path(path, "explanations"), explanation_details)
-    temporary = path.with_suffix(f"{path.suffix}.tmp")
-    temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    temporary.replace(path)
-
-
-def _cam_cache_path(path):
-    return path.with_name(f"{path.stem}.cam.npz")
-
-
-def _cache_table_path(path, name):
-    return path.with_name(f"{path.stem}.{name}.parquet")
-
-
-def _write_cached_table(path, table):
-    temporary = path.with_suffix(f"{path.suffix}.tmp")
-    table.to_parquet(temporary, index=False)
-    temporary.replace(path)

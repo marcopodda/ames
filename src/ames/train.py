@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 import hydra
@@ -5,9 +6,10 @@ import lightning as L
 import torch
 from lightning import Callback, LightningDataModule, LightningModule, Trainer
 from lightning.pytorch.loggers import Logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from ames import settings
+from ames.modules.model import require_matching_architecture
 from ames.utils import (
     RankedLogger,
     configure_runtime,
@@ -17,6 +19,7 @@ from ames.utils import (
     log_hyperparameters,
     task_wrapper,
 )
+from ames.utils.provenance import run_identity, write_json
 
 log = RankedLogger(__name__, rank_zero_only=True)
 
@@ -34,6 +37,15 @@ def train(cfg: DictConfig) -> tuple[dict[str, Any], dict[str, Any]]:
     :param cfg: A DictConfig configuration composed by Hydra.
     :return: A tuple with metrics and dict with all instantiated objects.
     """
+    if cfg.get("ckpt_path"):
+        # Resuming with a different config would continue a different network.
+        mp_params = OmegaConf.to_container(cfg.model.mp_params, resolve=True)
+        require_matching_architecture(mp_params, cfg.ckpt_path)
+
+    output_dir = Path(cfg.paths.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_json(output_dir / "provenance.json", run_identity(cfg, data_dir=cfg.datamodule.data_dir))
+
     # set seed for random number generators in pytorch, numpy and python.random
     if cfg.get("seed") is not None:
         L.seed_everything(cfg.seed, workers=True)
@@ -85,6 +97,12 @@ def train(cfg: DictConfig) -> tuple[dict[str, Any], dict[str, Any]]:
 
     # merge train and test metrics
     metric_dict = {**train_metrics, **test_metrics}
+
+    # Report the selected checkpoint's score, not the last epoch's value, for
+    # the monitored metric. Optuna then ranks trials by the model they keep.
+    checkpoint_callback = trainer.checkpoint_callback
+    if checkpoint_callback is not None and checkpoint_callback.best_model_score is not None:
+        metric_dict[checkpoint_callback.monitor] = checkpoint_callback.best_model_score
 
     return metric_dict, object_dict
 

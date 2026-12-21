@@ -31,12 +31,12 @@ class DataModule(L.LightningDataModule):
         return settings.NUM_LABELS
 
     def setup(self, stage: str | None = None) -> None:
-        if stage in (None, "fit", "predict"):
+        if stage in (None, "fit"):
             if not hasattr(self, "data_train"):
                 self.data_train = MolDataset(partition="train", root=self.data_dir)
                 self.data_val = MolDataset(partition="validation", root=self.data_dir)
 
-        if stage in (None, "test", "predict") and not hasattr(self, "data_test"):
+        if stage in (None, "test") and not hasattr(self, "data_test"):
             self.data_test = MolDataset(partition="test", root=self.data_dir)
 
     def train_dataloader(self):
@@ -47,10 +47,3 @@ class DataModule(L.LightningDataModule):
 
     def test_dataloader(self):
         return DataLoader(self.data_test, shuffle=False, **self.dataloader_params)
-
-    def predict_dataloader(self):
-        return [
-            DataLoader(self.data_train, shuffle=False, **self.dataloader_params),
-            DataLoader(self.data_val, shuffle=False, **self.dataloader_params),
-            DataLoader(self.data_test, shuffle=False, **self.dataloader_params),
-        ]

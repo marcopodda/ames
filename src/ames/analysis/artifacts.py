@@ -9,6 +9,7 @@ import pandas as pd
 import torch
 
 from ames import settings
+from ames.datamodule.dataset import MolDataset, preprocessing_key
 from ames.explain.metrics import plausibility_metrics
 
 REQUIRED_ARTIFACTS = (
@@ -65,17 +66,37 @@ class AnalysisRun:
         return results, ground_truth, plausibility_metrics(ground_truth, importances)
 
 
+def is_current(path) -> bool:
+    """Return whether a run's masks come from the current preprocessing.
+
+    Runs that record a preprocessing key must match it. Older runs record only
+    the cache version, which must match ``MolDataset.CACHE_VERSION``.
+    """
+    provenance = json.loads((Path(path) / "provenance.json").read_text(encoding="utf-8"))
+    dataset = provenance.get("dataset", {})
+    if "preprocessing_key" in dataset:
+        return dataset["preprocessing_key"] == preprocessing_key()
+    return dataset.get("cache_version") == MolDataset.CACHE_VERSION
+
+
 def load_analysis_run(
     run: str | Path | None = None,
     *,
     log_dir: str | Path = settings.LOG_DIR,
+    allow_stale: bool = False,
 ) -> AnalysisRun:
-    """Load an explicit analysis directory/name, or the latest completed run."""
+    """Load an explicit analysis directory/name, or the latest current run.
+
+    A run made with older preprocessing (for example version-3 masks) raises
+    an error unless ``allow_stale=True``.
+    """
     root = Path(log_dir) / "analyze" / "runs"
     if run is None:
         candidates = list_analysis_runs(log_dir=log_dir)
+        if not allow_stale:
+            candidates = [path for path in candidates if is_current(path)]
         if not candidates:
-            raise FileNotFoundError(f"no complete analysis runs found under {root}")
+            raise FileNotFoundError(f"no complete current analysis runs found under {root}")
         path = max(
             candidates,
             key=lambda item: ((item / "provenance.json").stat().st_mtime_ns, item.name),
@@ -86,6 +107,11 @@ def load_analysis_run(
         if not _is_complete(path):
             missing = [name for name in REQUIRED_ARTIFACTS if not (path / name).is_file()]
             raise FileNotFoundError(f"incomplete analysis run {path}; missing: {', '.join(missing)}")
+        if not allow_stale and not is_current(path):
+            raise ValueError(
+                f"{path} was made with older preprocessing than the current code; "
+                "rerun ames-analyze or pass allow_stale=True"
+            )
 
     with np.load(path / "cam_values.npz", allow_pickle=False) as archive:
         cam = {name: archive[name].copy() for name in archive.files}

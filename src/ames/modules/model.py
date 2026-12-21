@@ -35,6 +35,34 @@ def complete_mp_params(mp_params: dict) -> dict:
     return {**mp_params, **STRUCTURAL_DIMENSIONS}
 
 
+def checkpoint_mp_params(checkpoint_path) -> dict:
+    """Return the completed architecture parameters stored in a checkpoint."""
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False, mmap=True)
+    hyperparameters = checkpoint.get("hyper_parameters", {})
+    if "mp_params" not in hyperparameters:
+        raise ValueError(f"checkpoint has no saved mp_params: {checkpoint_path}")
+    return complete_mp_params(dict(hyperparameters["mp_params"]))
+
+
+def require_matching_architecture(mp_params: dict, checkpoint_path) -> None:
+    """Fail when a configured architecture differs from the checkpoint's.
+
+    Some options (for example ``self_contribution``) add no parameters, so a
+    state dict loads without error into the wrong architecture.
+    """
+    defaults = {"self_contribution": False}
+    configured = {**defaults, **complete_mp_params(dict(mp_params))}
+    saved = {**defaults, **checkpoint_mp_params(checkpoint_path)}
+    keys = set(configured) | set(saved)
+    differences = {
+        key: {"config": configured.get(key), "checkpoint": saved.get(key)}
+        for key in sorted(keys)
+        if configured.get(key) != saved.get(key)
+    }
+    if differences:
+        raise ValueError(f"model config does not match checkpoint {checkpoint_path}: {differences}")
+
+
 def build_metrics(stage: str, num_labels: int) -> tuple[MetricCollection, MetricCollection]:
     classification = MetricCollection({
         f"{stage}/acc": Accuracy(task="multilabel", num_labels=num_labels, average="macro"),
@@ -109,13 +137,6 @@ class Model(L.LightningModule):
     def test_step(self, data, batch_idx):
         loss = self._shared_eval_step(data, stage="test")
         return loss
-
-    def predict_step(self, data, batch_idx, dataloader_idx):
-        predictions = classify_logits(self(data)).int().cpu().tolist()
-        return [
-            [smiles, *prediction]
-            for smiles, prediction in zip(data.smiles, predictions, strict=True)
-        ]
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), **self.opt_params)

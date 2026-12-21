@@ -112,9 +112,10 @@ src/ames/
     dataset.py            batched dataset evaluation and tabulated reports
     visualization.py      molecule dashboards and PNG/SVG export
     report.py             deterministic per-molecule Markdown reports
-    runtime.py            checkpoint loading and single-graph batching
+    runtime.py            single-graph batching
   utils/
     task.py                runtime display, task finalization, Optuna metric extraction
+    provenance.py          git state, data hashes, software versions, JSON output
     instantiate.py         strict Hydra callback/logger construction
     hyperparameters.py     resolved experiment and parameter logging
     config_display.py      Rich configuration tree
@@ -151,14 +152,14 @@ Current split sizes are 5,078 train, 725 validation, and 1,452 test molecules
 `MolDataset(partition)` expects exactly `train`, `validation`, or `test`. The
 datamodule passes Hydra's `${paths.data_dir}/ames` explicitly; direct dataset
 construction defaults to `settings.DATA_DIR / "ames"`. PyG maps each raw CSV to
-the versioned cache `processed/<partition>-v3.pt`. Each graph contains:
+the cache `processed/<partition>-v<CACHE_VERSION>-<preprocessing key>.pt`. Each graph contains:
 
 - `x`: float node features, shape `[num_atoms, 22]`.
 - `edge_index`: directed edges in both directions, shape `[2, num_edges]`.
 - `edge_attr`: float bond features, shape `[num_edges, 8]`.
 - `y`: float multilabel target, shape `[1, 10]`.
 - `smiles`: original SMILES string.
-- `mask`: integer SMARTS membership per atom and class, shape
+- `mask`: integer core-SMARTS membership per atom and class, shape
   `[num_atoms, 10]`.
 
 Feature dimensions are not generic despite being exposed through dataset
@@ -168,10 +169,15 @@ stereo values raise through `list.index`. Changing feature maps requires
 rebuilding all processed datasets. Fixed node, edge, and output dimensions are
 injected and validated by `Model`; they are not Hydra experiment options.
 
-PyG caches do not inspect preprocessing code or SMARTS definitions. After
-changing `features.py`, `masks.py`, the ordered SMARTS mapping, or the CSV
-schema, bump `MolDataset.CACHE_VERSION`; PyG will then build a new cache without
-deleting the old one. Verify graph shapes and masks after a bump.
+The processed filename carries `preprocessing_key()`, a short hash of the
+SMARTS mappings, feature vocabularies, the source of `features.py` and
+`masks.py`, `MolDataset.process`, and `CACHE_VERSION`. A change to any of them
+builds a new cache automatically; old caches are not deleted. Bump
+`CACHE_VERSION` only to force a rebuild for an unhashed input (for example a
+new RDKit version). Verify graph shapes and masks after a rebuild. Analysis
+provenance stores the key, and `load_analysis_run()` refuses runs whose key (or,
+for older runs, cache version) differs from the current code unless
+`allow_stale=True`.
 
 Each CSV row is parsed into one RDKit molecule shared by graph featurization
 and SMARTS masking. Targets must be complete binary values, and all SMARTS
@@ -198,9 +204,10 @@ SMILES -> RDKit graph -> MixConv(node + bond features)
 `MixConv` first projects node and edge features, concatenates each source-node
 message with its edge embedding, sums incoming messages, then applies a final
 linear layer after ReLU. `mp_params.self_contribution` optionally adds the
-central atom's projected features as a parameter-free residual. It is disabled
-by default to preserve existing checkpoints/results; enabling it defines a new
-architecture that must be retrained. Subsequent GIN layers do not use edge attributes.
+central atom's projected features as a parameter-free residual. It is false
+in `config/model/default.yaml` (the ablation baseline) and true in
+`config/experiment/paper.yaml`; the reported July 2026 checkpoint uses true.
+The two settings are different architectures with identical state-dict keys. Subsequent GIN layers do not use edge attributes.
 Graph embeddings use sum pooling, which is essential to the CAM decomposition.
 
 `Model` uses `BCEWithLogitsLoss`; prediction uses the fixed, inclusive 0.5
@@ -218,9 +225,14 @@ Optuna searches learning rate and embedding width over 20 trials.
 Lightning lifecycle details worth preserving:
 
 - `DataModule.setup("fit")` creates train/validation; `setup("test")` creates
-  test; `setup("predict")` creates all three.
-- `predict_dataloader()` exposes train, validation, then test for interactive or
-  Lightning-native prediction workflows.
+  test. There is no Lightning predict path; `ames-analyze` owns predictions.
+- `ames-eval` and `ames-analyze` build the model from the checkpoint's saved
+  hyperparameters (`Model.load_from_checkpoint`). Never load weights into a
+  config-built model: `self_contribution` adds no parameters, so the wrong
+  architecture loads without error. `ames-train ckpt_path=...` (resume) checks
+  the configured architecture against the checkpoint and fails on a difference.
+- When the checkpoint callback monitors the optimized metric, `ames-train`
+  returns the best checkpoint's score to Optuna, not the last epoch's value.
 - Analysis predictions are stored as rows, so duplicate SMILES remain distinct.
 - `ames-analyze` owns persisted predictions and CAM values for its selected
   partition; `ames-eval` only evaluates the test split.
@@ -246,9 +258,13 @@ currently assumes a single graph batch (`batch.y[0]`, `batch.smiles[0]`). Use
 `batch_graph(dataset, index)` from `ames.analysis.runtime` for notebook-style
 calls.
 
-Ground-truth explanation masks come from SMARTS matches, not learned labels.
-`GetSubstructMatches(..., uniquify=False)` is flattened into a set of atom
-indices, so a mask records membership, not match count.
+Ground-truth explanation masks use a two-stage provider-defined SMARTS
+contract. RDKit temporarily adds explicit hydrogens and applies the extended
+patterns that generated the CSV labels; core SMARTS then select heavy-atom
+reference members inside a valid extended match. Temporary hydrogen indices are
+discarded so masks remain aligned with the implicit-hydrogen model graph.
+Version-4 detection reproduces every supplied label and yields 100% positive
+mask coverage for every class and split.
 
 Explanation metrics are separated by what they validate:
 
@@ -279,7 +295,10 @@ outline is a segmented ring containing every positive class contribution;
 colour identifies the class and opacity encodes magnitude after one global
 normalization over the molecule's CAM matrix. Opacity ranges from 0.4 to 1.0 so
 minority contributions remain visible. The target and predicted class captions
-reuse the same canonical RGB colours. `render_explanation(results, metrics)`
+reuse the same canonical RGB colours. When a mask is supplied, the dashboard
+places model evidence beside a separately titled RDKit SMARTS reference; the
+reference uses fully opaque rings for binary atom membership and labels an
+empty mask explicitly. `render_explanation(results, metrics, ground_truth)`
 returns self-contained HTML with scoped responsive and print CSS; display it via
 `IPython.display.HTML` or embed it in a standalone report. UI text prefers Inter,
 then Cantarell, then DejaVu Sans through CSS fallback; SMILES use DejaVu Sans
@@ -296,10 +315,10 @@ the dashboard has no Matplotlib, rasterization, or external `resvg` dependency.
 Negative contributions are intentionally omitted because they oppose the
 prediction and require a distinct visual channel.
 
-Ground-truth and model-prediction chips are a strict comparison-layout
-invariant: ground truth occupies the first explicit grid row and model
-prediction the second. Do not return them to a wrapping flex container or allow
-responsive CSS to place the groups side-by-side.
+Ground-truth and model-prediction chips belong inside their corresponding
+comparison panels: predictions above model evidence and ground truth above the
+RDKit SMARTS reference. Keep each chip group tied to its panel rather than
+restoring a detached shared header.
 
 `save_explanation_report(results, ground_truth, metrics, output_path,
 image_path=...)` writes a deterministic Markdown companion for each exported
@@ -308,31 +327,36 @@ atoms, positive-label/empty-mask inconsistencies, and high-AUROC/low-F1
 ranking-overlap discrepancies. Reports deliberately use rule-based evidence,
 not generated scientific prose; treat boundary warnings as prompts to inspect
 SMARTS annotations rather than automatic chemical conclusions. Adjacent
-top-k/reference mismatches should explicitly identify an incomplete SMARTS mask
-as the probable cause, while positive-label/empty-mask findings should identify
-SMARTS coverage failure and state that this alone does not invalidate the label
-or classifier prediction.
+top-k/reference mismatches should distinguish message-passing spillover from a
+narrow provider-defined core. A positive-label/empty-mask finding violates the
+version-4 preprocessing contract and should trigger a stale-cache or
+detection/core audit.
 
-`evaluate_dataset(model, dataset, batch_size=..., device=..., cache_path=...)`
-is the efficient dataset-wide path used by `ames-analyze`.
+`run_model(model, dataset, batch_size=..., device=...)` is the efficient
+dataset-wide pass used by `ames-analyze`; it returns the prediction table,
+packed CAM data, one explanation row per molecule/class pair, and timing.
+`summarize(predictions, explanation_metrics, molecules=None)` turns those rows
+into the per-class table and overview, for all molecules or a boolean subset.
+`evaluate_dataset()` chains both. There is no evaluation cache: a cold test
+analysis takes about one second.
 It defaults to batches of 512 and automatically uses CUDA when available. It
 computes node embeddings once per PyG batch, converts each batch to NumPy once,
 and only then splits atom-level CAM importances by molecule. Its per-class
 explanation-plausibility averages include positive molecule-class pairs with
 non-empty SMARTS masks; the accompanying coverage column is therefore required
 context.
-A low coverage value is evidence of a likely SMARTS annotation gap,
-not poor CAM explanation. In user-facing reports prefer "explanation
+A coverage value below 100% violates the version-4 preprocessing contract and
+indicates stale or invalid artifacts, not poor CAM explanation. In user-facing reports prefer "explanation
 plausibility" and "coverage" over the field-specific term "localization".
 Dataset tables label the positive ground-truth count as "Count" and the subset
-with a non-empty mask as "SMARTS match". Classification and explanation remain
+with a non-empty mask as "Core reference". Classification and explanation remain
 separate plain-text reports formatted with `tabulate`; there is no dataset-level
 HTML or browser export layer. The reports state their averaging contracts:
 classification summaries are macro across classes, classification table values
 are per class, and explanation rows average molecule-level metrics within a
-class. The shared cache under `logs/analysis-cache/` is keyed by checkpoint,
-processed dataset artifact, device, evaluation options, and evaluation-source
-contents; a changed input or implementation invalidates it automatically.
+class. Explanation summaries are given both as class macros and as means over
+molecule/class pairs. Top-k uses k equal to the reference size, so top-k
+precision, recall, and F1 are equal; reports show one "Top-k" value.
 
 `ames-analyze ckpt_path=/absolute/path/model.ckpt` is the reproducible analysis
 entry point. It requires an explicit checkpoint, evaluates one configured split,
@@ -340,18 +364,23 @@ prints the classification and explanation tables, and writes
 `classification.txt`, `explanation.txt`, `per_class.csv`,
 `<partition>_predictions.csv`, `predictions.parquet`, `cam_values.npz`,
 `explanation_metrics.csv`, `errors.csv`, `overview.json`, and
-`provenance.json` beneath its Hydra output directory. The Parquet table retains
+`provenance.json` beneath its Hydra output directory. For validation and test
+it flags molecules that are stereoisomers of a training molecule
+(`train_stereo_overlap`) and also writes `per_class_no_train_stereo_overlap.csv`
+plus matching report sections. The Parquet table retains
 targets, raw logits, sigmoid probabilities, and thresholded predictions. The
 explanation table contains every molecule/class pair, with plausibility values
 defined only for positive targets with non-empty SMARTS masks. The directory
-name comes from the training run containing the checkpoint; multirun names
-append the trial number. The CAM archive packs all atom-by-class values into one
+name comes from the training run containing the checkpoint and appends the
+analyzed partition; multirun names retain the trial number. The CAM archive packs all atom-by-class values into one
 matrix and uses offsets to preserve variable molecule sizes without pickled
 objects. Provenance includes hashes
-of the checkpoint and processed dataset, the dataset cache version, class order,
-threshold, device, model hyperparameters, and software versions. The reusable
-evaluation cache remains under `${LOG_DIR}/analysis-cache/`; report artifacts
-belong only in `${paths.output_dir}`.
+of the checkpoint, processed dataset, and raw CSVs, the preprocessing key and
+cache version, git commit and dirty flag, the training seed (read from the
+training run's `provenance.json` or `.hydra/config.yaml`), class order,
+threshold, device, model hyperparameters, and software versions. `ames-train`
+and `ames-eval` also write `provenance.json` into their run directories. Report
+artifacts belong only in `${paths.output_dir}`.
 
 Post-hoc diagnostics live in `ames.analysis.diagnostics` and operate only on an
 `AnalysisRun`. They cover calibration and threshold curves, error taxonomy,
@@ -365,7 +394,10 @@ validation analysis and then evaluated unchanged on test.
 
 - `config/train.yaml`: top-level train composition; defaults to CSV logging,
   automatic accelerator selection, and seed 1234.
-- `config/eval.yaml`: requires `ckpt_path`; evaluates the test split only.
+- `config/eval.yaml`: requires `ckpt_path`; evaluates the test split only; has
+  no model group because the architecture comes from the checkpoint.
+- `config/experiment/paper.yaml`: settings of the reported model
+  (`self_contribution: true`, GPU mixed precision). Use `+experiment=paper`.
 - `config/analyze.yaml`: requires `ckpt_path`; produces dataset analysis reports
   predictions, packed CAM values, and provenance for one split.
 - `config/model/default.yaml`: tunable architecture, Adam settings, and plateau
@@ -497,10 +529,9 @@ highest-value missing workflow improvement.
   public invariant changes.
 - Keep README commands, metric semantics, cache guidance, and Hydra path
   behavior synchronized with their tested source/config contracts.
-- Data preprocessing is cache-sensitive and relies on a manually bumped cache
-  version rather than a schema/code fingerprint.
-- `ames.analysis.runtime.load_best_checkpoint()` chooses the highest recorded
-  validation score among regular runs, but maintained notebooks load completed
+- Processed caches are keyed by a preprocessing fingerprint; analysis runs from
+  older preprocessing are refused by `load_analysis_run()`.
+- There is no automatic best-checkpoint selection. Notebooks load completed
   analysis artifacts through `load_analysis_run()` and perform no inference.
 - Core dimensions and label order are source-owned contracts shared with
   metrics and plotting. `Model` validates them; change the remaining consumers

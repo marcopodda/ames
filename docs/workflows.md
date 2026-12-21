@@ -35,8 +35,9 @@ Environment overrides should be absolute. `DATA_DIR` is the parent of the
 # Explicit CUDA mixed precision
 .venv/bin/ames-train trainer=gpu
 
-# Train a new self-contribution architecture
-.venv/bin/ames-train model.mp_params.self_contribution=true
+# Paper settings; seeds and ablations through multirun
+.venv/bin/ames-train +experiment=paper seed=1
+.venv/bin/ames-train -m +experiment=paper seed=1,2,3,4,5 model.mp_params.self_contribution=true,false
 
 # Test a specific checkpoint
 .venv/bin/ames-eval trainer=cpu ckpt_path=/absolute/path/to/model.ckpt
@@ -54,17 +55,20 @@ Environment overrides should be absolute. `DATA_DIR` is the parent of the
 
 Use absolute checkpoint paths for reproducible commands. Maintained notebooks
 read completed runs with `ames.analysis.artifacts.load_analysis_run()` and do
-not select checkpoints or evaluate datasets. Pass the training datetime to pin
-a notebook to one run; omitting it selects the latest complete analysis.
+not select checkpoints or evaluate datasets. Pass the training datetime plus
+partition (for example, `2026-07-14_20-05-26-test`) to pin a notebook to one
+run; omitting it selects the latest complete analysis made with the current
+preprocessing. Older runs raise an error unless `allow_stale=True`.
 
 `ames-analyze` deliberately has no automatic checkpoint selection. It writes
 human-readable tables, per-class values, row-aligned predictions, packed CAM
 values, molecule-level explanation metrics, classification errors, overview
 timing, and checkpoint/data provenance beneath
 `${paths.output_dir}`. The output directory reuses the checkpoint's training
-datetime; multirun trials append their trial number. Its shared validated cache
-is `${paths.log_dir}/analysis-cache/<partition>.json` with a companion CAM
-archive; set `use_cache=false` for an intentional cold run.
+datetime and appends the analyzed partition; multirun trials retain their trial
+number. There is no evaluation cache. For validation and test it flags
+stereoisomers of training molecules and adds no-overlap tables
+(`per_class_no_train_stereo_overlap.csv` and extra report sections).
 
 ## Hydra path semantics
 
@@ -83,7 +87,7 @@ Run layouts:
 ```text
 logs/train/runs/<timestamp>/
 logs/eval/runs/<timestamp>/
-logs/analyze/runs/<training-run-name>/
+logs/analyze/runs/<training-run-name>-<partition>/
 logs/train/multiruns/<timestamp>/<trial>/
 ```
 
@@ -129,7 +133,9 @@ export MPLCONFIGDIR=/tmp/matplotlib  # useful in restricted/headless systems
 - `explanation_diagnostics.ipynb`: CAM/SMARTS agreement, audit candidates,
   concentration, signed evidence, and conservation.
 - `run_comparison.ipynb`: aligned classification and CAM stability across runs.
-- `ames.analysis.visualization`: self-contained dashboard and PNG/SVG export.
+- `ames.analysis.visualization`: self-contained dashboard and PNG/SVG export;
+  molecule views place positive CAM evidence beside the RDKit SMARTS atom
+  reference when a mask is supplied.
 - `ames.analysis.dataset`: dataset evaluation and plain `tabulate` reports.
 - `ames.analysis.report`: deterministic diagnostic Markdown.
 - `ames.analysis.runtime`: checkpoint and batching conveniences.
@@ -139,11 +145,8 @@ tables and are not rendered through HTML or a browser. Keep molecule exports in
 `notebooks/exports/`, which is ignored by Git.
 
 Dataset evaluation defaults to batch size 512 and selects CUDA automatically
-when available. `ames-analyze` uses `logs/analysis-cache/<partition>.json` and
-companion binary/table files; notebooks read completed run artifacts instead of
-the evaluation cache. The cache key covers the selected checkpoint, processed
-dataset file, device, evaluation options, and relevant source code. Delete it
-only when deliberately forcing a recomputation of otherwise identical inputs.
+when available. Notebooks read completed run artifacts and never run
+inference.
 
 ## Validation ladder
 

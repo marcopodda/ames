@@ -93,10 +93,10 @@ def build_explanation_report(results, ground_truth, metrics, *, image_path=None)
             )
             if _all_adjacent(mol, selected_atoms, ground_atoms):
                 finding += (
-                    " **Probable cause: an incomplete SMARTS-derived mask.** Every selected atom "
-                    "neighbors a ground-truth atom, so the explanation remains on the annotated "
-                    "functional group while highlighting atoms omitted by the query. Inspect whether "
-                    "recursive SMARTS atoms constrain the match without being returned as mask atoms."
+                    " **Core-boundary discrepancy.** Every selected atom neighbors a reference "
+                    "atom, so inspect whether message passing spreads model evidence beyond the "
+                    "provider-defined core or whether the core boundary is too narrow for the "
+                    "intended explanation task."
                 )
             findings.append(finding)
 
@@ -105,10 +105,10 @@ def build_explanation_report(results, ground_truth, metrics, *, image_path=None)
             findings.append(
                 f"**{settings.SMARTS_NAMES[index].replace('_', ' ').title()}: label–mask inconsistency.** "
                 "The dataset label is positive, but its SMARTS-derived atom mask is empty; the class "
-                "is therefore excluded from localization metrics. **Probable cause: the SMARTS does "
-                "not cover this valid labeled form** (for example, it may require explicit atoms where "
-                "RDKit stores implicit hydrogens). This is an annotation-query failure, not evidence "
-                "that the class label or model prediction is wrong."
+                "is therefore excluded from localization metrics. **This violates the versioned "
+                "two-stage preprocessing contract:** extended detection should reproduce every "
+                "label and yield a heavy-atom core. Rebuild the processed dataset or audit the "
+                "detection/core pairing."
             )
 
     lines.extend(["", "## Diagnostic findings", ""])
@@ -122,9 +122,9 @@ def build_explanation_report(results, ground_truth, metrics, *, image_path=None)
             "",
             "- Ranking metrics use the continuous CAM scores; hard overlap metrics use exactly as many top-ranked atoms as the ground-truth mask contains.",
             "- Labels with empty ground-truth masks are excluded from every macro plausibility metric.",
-            "- The visualization shows positive CAM support only and normalizes opacity once over the molecule’s full atom-by-class matrix.",
-            "- When a high-ranking/low-overlap finding selects atoms adjacent to the reference mask, interpret the low F1/Jaccard as probable SMARTS boundary error before treating it as explanation failure.",
-            "- When a positive dataset label has an empty mask, localization metrics cannot assess that class; audit the SMARTS coverage rather than the classifier label.",
+            "- The model-evidence panel shows positive CAM support only and normalizes opacity once over the molecule’s full atom-by-class matrix; the separate RDKit SMARTS reference panel shows binary atom membership.",
+            "- When a high-ranking/low-overlap finding selects atoms adjacent to the reference mask, inspect both message-passing spillover and the provider-defined core boundary.",
+            "- A positive dataset label with an empty version-4 mask violates the preprocessing contract and requires a cache or detection/core audit.",
             "- Findings are deterministic diagnostics, not final chemical adjudications; confirm proposed SMARTS corrections with representative molecules and regression tests.",
             "",
         ]

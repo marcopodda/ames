@@ -4,7 +4,9 @@
 
 The model detects functional groups for molecules drawn from the AMES data
 distribution. The existing split has no exact or canonical-SMILES overlap and
-similar class prevalences across train, validation, and test. It is not a
+similar class prevalences across train, validation, and test. It does have
+stereoisomer overlap (164 of 1,452 test molecules); report results also on the
+no-overlap subset that `ames-analyze` writes. It is not a
 scaffold-held-out benchmark, and the project does not currently claim
 generalization to unfamiliar chemical cores.
 
@@ -66,35 +68,28 @@ preserve that equivalence when changing metric code.
 ## SMARTS ground truth
 
 SMARTS masks are rule-based reference annotations, not experimentally observed
-causal explanations. Query atoms define the evaluated boundary: contextual
-attachment atoms included by a query are treated as part of the reference even
-if a chemist would describe a narrower functional group.
+causal explanations. The provider's extended SMARTS detect valid groups after
+RDKit adds explicit hydrogens; separate core SMARTS define the heavy atoms used
+for explanation evaluation. This reproduces every supplied label in all three
+splits with zero mismatches. Version-4 positive-label mask coverage is 100% for
+every class and split.
 
-Current measured positive-label mask coverage is especially incomplete for:
-
-| Class | Train | Validation | Test |
-|---|---:|---:|---:|
-| Amine | 28.7% | 26.9% | 35.5% |
-| Carboxylic amide | 18.7% | 14.0% | 17.1% |
-
-Most other classes are approximately fully covered in the current caches.
-These figures describe the present SMARTS and must be recomputed after the
-chemist-provided corrections.
+The core definitions encode an annotation boundary rather than a unique
+chemical truth. For example, the amine core is the nitrogen atom, while the
+nitro core is nitrogen plus both oxygens. Explicit hydrogens are matching
+context only and are excluded so masks align with the model graph.
 
 Interpretation rules:
 
-- low coverage points first to label/query inconsistency;
+- coverage below 100% indicates a stale cache or a broken detection/core
+  preprocessing contract;
 - high AUROC with low overlap suggests good ranking but a boundary/top-k
   mismatch;
-- a positive label with an empty mask is an annotation-query failure, not proof
-  that the label or model is wrong;
-- nitro disagreement may reflect whether the attachment carbon belongs in the
-  reference, in addition to model localization;
-- implicit hydrogens and substitution/charge/resonance forms are important when
-  auditing amine, amide, and nitro patterns.
+- adjacency outside a core may reflect message-passing spillover or a reference
+  boundary that is narrower than the model's learned evidence.
 
-Reports should say “probable SMARTS inconsistency” or “requires chemical audit,”
-not make final chemical adjudications.
+Reports should distinguish extended detection from core localization and avoid
+presenting the provider-defined core as experimentally observed causality.
 
 ## Optional self contribution
 
@@ -103,18 +98,17 @@ spatially shift atom-level attribution while leaving graph classification good.
 The optional `self_contribution` residual retains the central atom's projected
 features.
 
-It remains disabled by default while corrected SMARTS are pending. This keeps
-two hypotheses separable:
+The reported model enables it (`+experiment=paper`); the plain default keeps
+it off as the ablation baseline. The corrected version-4 reference masks
+separate two hypotheses:
 
 1. reference-mask errors;
 2. representation-induced attribution displacement.
 
-After corrected SMARTS arrive:
-
-1. replace the patterns and bump the dataset cache version;
-2. recompute coverage and plausibility using the legacy model;
-3. inspect whether residual mismatches are systematically displaced;
-4. only then train and compare `self_contribution=true`.
+Reference correction does not require retraining because graph features,
+targets, model predictions, and CAM values are unchanged. Recompute
+plausibility with the same checkpoint before interpreting residual displacement
+or comparing a separately trained `self_contribution=true` model.
 
 Do not compare old checkpoint results with a newly enabled architecture as if
 they came from the same model.

@@ -55,11 +55,15 @@ Targets must be complete binary values. The class order is a shared contract
 between the CSV files, model outputs, prediction files, SMARTS masks,
 explanation metrics, and plot colours.
 
-Processed PyG datasets are generated under `data/ames/processed/`. They are
-cached and ignored by Git. PyG does not detect preprocessing-code or SMARTS
-changes automatically: after changing graph features, masks, SMARTS patterns,
-or the CSV schema, increment `MolDataset.CACHE_VERSION` in
-`src/ames/datamodule/dataset.py` and rebuild the caches.
+Processed PyG datasets are generated under `data/ames/processed/` as
+`<split>-v<CACHE_VERSION>-<key>.pt`. They are cached and ignored by Git. The key
+is a hash of the SMARTS patterns, feature vocabularies, and preprocessing source,
+so a change to any of them builds a new cache automatically. Old caches are not
+deleted.
+
+The split has no exact or canonical SMILES overlap, but 164 test and 64
+validation molecules are stereoisomers of a training molecule, with identical
+labels. `ames-analyze` flags them and also reports metrics without them.
 
 ### Optional path overrides
 
@@ -90,22 +94,27 @@ Run the default configuration:
 ```
 
 The defaults use CSV logging, seed `1234`, automatic accelerator selection, a
-maximum of 30 epochs, checkpointing, early stopping, and a plateau scheduler.
+maximum of 100 epochs (early stopping normally ends training first),
+checkpointing, early stopping, and a plateau scheduler.
 Checkpointing, early stopping, and tuning monitor current macro `val/f1`; the
 learning-rate scheduler monitors the smoother epoch-level `val/loss`.
 
 The initial message-passing layer can optionally retain each atom's own
-projected features through a residual contribution. It is disabled by default
-to preserve compatibility with existing checkpoints and reported results. To
-study whether atom-centered representations improve CAM localization, train a
-new model with:
+projected features through a residual contribution (`self_contribution`). The
+reported model uses it. Train with the paper settings:
 
 ```bash
-.venv/bin/ames-train model.mp_params.self_contribution=true
+.venv/bin/ames-train +experiment=paper seed=1
+# seeds and ablations
+.venv/bin/ames-train -m +experiment=paper seed=1,2,3,4,5 \
+  model.mp_params.self_contribution=true,false
 ```
 
-Do not enable this option when loading an old checkpoint and presenting its
-previously reported results.
+The July 2026 checkpoint used the paper settings with `trainer.max_epochs=30`.
+The plain default (`self_contribution=false`) is the ablation baseline. The
+option adds no parameters, so checkpoints with either value have the same keys;
+evaluation and analysis therefore always read the architecture from the
+checkpoint, and resuming training fails if the config does not match.
 
 Useful overrides:
 
@@ -166,7 +175,8 @@ Evaluation requires an explicit checkpoint:
 .venv/bin/ames-eval ckpt_path=/absolute/path/to/epoch_012.ckpt
 ```
 
-This command evaluates the checkpoint on the test split. Prediction and CAM
+This command evaluates the checkpoint on the test split with the architecture
+stored in the checkpoint (there is no model config for evaluation). Prediction and CAM
 exports belong to `ames-analyze`, which operates on one explicitly selected
 partition. Use an absolute checkpoint path to avoid ambiguity about the launch
 directory.
@@ -180,7 +190,6 @@ logs/train/runs/YYYY-MM-DD_HH-MM-SS/
 logs/eval/runs/YYYY-MM-DD_HH-MM-SS/
 logs/analyze/runs/<training-run-name>/
 logs/train/multiruns/YYYY-MM-DD_HH-MM-SS/<trial>/
-logs/analysis-cache/<partition>.json
 ```
 
 Each job directory may contain:
@@ -244,13 +253,13 @@ masks:
   reference mask unless `top_k` is supplied;
 - a class with no positive reference atoms has no explanation task and returns
   undefined (`NaN`) plausibility metrics;
-- low SMARTS coverage often indicates an incomplete or inconsistent SMARTS
-  annotation rather than a poor model explanation.
+- version-4 masks use extended SMARTS for detection and provider-defined core
+  SMARTS for heavy-atom localization; coverage below 100% indicates stale or
+  invalid preprocessing artifacts.
 
-The known amine and nitro cases deserve particular care: SMARTS representation,
-implicit atoms, charge/resonance forms, and the dataset label definition may not
-describe the same chemical boundary. Treat diagnostic reports as prompts for a
-SMARTS audit, not automatic evidence that either the label or model is wrong.
+Extended matching temporarily adds explicit hydrogens, reproducing every
+supplied label, while final masks retain only original heavy atoms. Core
+boundaries remain rule-based references rather than causal chemical evidence.
 
 ## Notebooks and visual reports
 
@@ -281,11 +290,10 @@ diagnostic reports, PNG/SVG molecule exports, and plain dataset tables through
 exports use a consistent 8:9 canvas so two fit side by side on a 16:9 slide.
 Prefer SVG for presentation software when PNG text appears blurry.
 
-Dataset evaluation uses batches of 512, selects CUDA automatically when
-available, and caches checkpoint- and dataset-specific results under
-`logs/analysis-cache/`. `ames-analyze` owns this computation and cache; notebooks
-read its completed run artifacts. Reports include the device, runtime, and cache
-status.
+Dataset evaluation uses batches of 512 and selects CUDA automatically when
+available. There is no evaluation cache; a test-split analysis takes about one
+second. `ames-analyze` owns this computation; notebooks read its completed run
+artifacts. Reports include the device and runtime.
 
 For a reproducible non-notebook run, provide an explicit checkpoint:
 
@@ -300,9 +308,16 @@ The command prints both rounded tables and writes `classification.txt`,
 `logs/train/runs/<datetime>/checkpoints/` maps to
 `logs/analyze/runs/<datetime>/`; multirun trials use `<datetime>-<trial>` to
 remain distinct. Other checkpoint layouts fall back to the checkpoint stem.
-The provenance file records checkpoint and processed-dataset hashes, evaluation
-policy, model hyperparameters, and software versions. Override `use_cache=false`
-to force recomputation.
+For validation and test it also writes `per_class_no_train_stereo_overlap.csv`
+and appends the same reports for molecules that are not stereoisomers of a
+training molecule. The provenance file records the git commit and dirty flag,
+checkpoint, processed-dataset and raw-CSV hashes, preprocessing key, training
+seed, evaluation policy, model hyperparameters, and software versions.
+`ames-train` and `ames-eval` write a `provenance.json` too.
+
+Explanation summaries are given as class macros and as means over
+molecule/class pairs. Top-k selects as many atoms as the reference holds, so
+top-k precision, recall, and F1 are one value, reported as "Top-k".
 
 `cam_values.npz` is safe to load with `numpy.load(..., allow_pickle=False)`. Its
 `values` array has shape `[total_atoms, classes]`; `offsets[i]:offsets[i + 1]`
@@ -310,7 +325,8 @@ selects molecule `i`. The archive also stores `smiles`, `class_names`, the
 separate output `bias`, and whether that bias was distributed into atom scores.
 The packed `masks` array has the same shape as `values` and stores the
 SMARTS-derived atom references needed for offline molecule reports.
-`predictions.parquet` contains the dataset index and SMILES plus target, logit,
+`predictions.parquet` contains the dataset index, SMILES, the
+`train_stereo_overlap` flag, and target, logit,
 sigmoid probability, and thresholded prediction columns for every class.
 `explanation_metrics.csv` has one row per molecule/class pair; plausibility
 metrics are blank unless the target is positive and its SMARTS mask is non-empty.
@@ -318,8 +334,10 @@ metrics are blank unless the target is positive and its SMARTS mask is non-empty
 probability and distance from the fixed 0.5 threshold.
 
 Both maintained notebooks call `load_analysis_run()`. With no argument it loads
-the latest complete directory under `logs/analyze/runs/`; pass a training
-datetime such as `2026-07-14_20-05-26` to pin a run. The notebooks do not load a
+the latest complete directory under `logs/analyze/runs/` made with the current
+preprocessing; pass a run name such as `2026-07-14_20-05-26-test` to pin a run.
+Runs made with older preprocessing (for example version-3 masks) raise an error
+unless `allow_stale=True`. The notebooks do not load a
 checkpoint, rebuild a dataset, or rerun inference.
 
 In headless environments, Matplotlib may warn that its default cache directory

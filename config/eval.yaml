@@ -1,9 +1,10 @@
 # @package _global_
 
+# The model architecture is read from the checkpoint, so there is no model
+# config group here.
 defaults:
   - _self_
   - datamodule: default
-  - model: default
   - logger: csv
   - trainer: default
   - paths: default

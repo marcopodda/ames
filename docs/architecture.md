@@ -14,7 +14,7 @@ CSV + SMILES
 
 Reusable code lives in `src/ames`; notebooks are thin experiment clients.
 `ames.analysis` owns molecule visualization/export, dataset tables, diagnostic
-reports, checkpoint selection, and single-graph batching. Browser-dependent
+reports, and single-graph batching. Browser-dependent
 code is isolated in `ames.analysis.visualization`; importing the package does
 not invoke external tools.
 
@@ -52,17 +52,25 @@ Each cached graph contains:
 | `edge_index` | `[2, directed_edges]` long | both bond directions |
 | `edge_attr` | `[directed_edges, 8]` float | bond features |
 | `y` | `[1, 10]` float | binary functional-group labels |
-| `mask` | `[atoms, 10]` integer | SMARTS atom membership |
+| `mask` | `[atoms, 10]` integer | provider-defined core SMARTS membership |
 | `smiles` | string | original row identifier |
 
 One parsed RDKit molecule produces both graph features and masks. Targets must
 be complete binary values. Unknown feature categories fail explicitly rather
 than silently mapping to an “other” feature.
 
-PyG caches are `processed/<split>-v<CACHE_VERSION>.pt`. Bump
-`MolDataset.CACHE_VERSION` after any change that can alter graph tensors,
-SMARTS masks, label ordering, or CSV interpretation. Old caches are not deleted
-automatically.
+PyG caches are `processed/<split>-v<CACHE_VERSION>-<key>.pt`, where the key
+from `preprocessing_key()` hashes the SMARTS mappings, label order, feature
+vocabularies, and preprocessing source. Changes to these rebuild the cache
+automatically. Bump `MolDataset.CACHE_VERSION` only for inputs outside the hash.
+Old caches are not deleted automatically.
+
+Mask construction is deliberately two-stage. RDKit temporarily adds explicit
+hydrogens and applies the extended `settings.SMARTS` patterns that generated the
+CSV labels. A core pattern from `settings.CORE_SMARTS` is accepted only when it
+overlaps a valid extended match. Only indices belonging to the original
+implicit-hydrogen molecule enter the mask. Thus hydrogens provide matching
+context but never become model nodes or explanation-reference atoms.
 
 ## Model contract
 
@@ -84,9 +92,11 @@ adds the central atom's projected features as a parameter-free residual:
 node_output = transformed_neighbour_messages + projected_self
 ```
 
-It is **false by default** to reproduce existing checkpoints and results. A
-model trained with it enabled is a different architecture and must not be mixed
-with old reported results.
+It is false in the default model config (ablation baseline) and true in
+`config/experiment/paper.yaml`, which matches the reported July 2026
+checkpoint. The residual adds no parameters, so both architectures share
+state-dict keys: `ames-eval` and `ames-analyze` build the model from the
+checkpoint's hyperparameters, and resuming training fails on a mismatch.
 
 Subsequent GIN layers do not consume edge attributes. Graph readout is
 `global_add_pool`; changing pooling changes both model behavior and the CAM
@@ -124,6 +134,14 @@ the separate output bias and logits. Bias separation is the default because a
 class-level baseline is not atom-specific evidence. Set `distribute_bias=True`
 to reproduce the legacy uniform allocation; in that mode the node values alone
 sum to the logits.
+
+The molecule dashboard keeps model evidence and annotation evidence visually
+separate: positive CAM contributions use opacity-scaled class-coloured rings,
+while an optional side-by-side RDKit SMARTS reference uses fully opaque rings
+for binary atom membership. An empty supplied mask is labelled explicitly; it
+must not be mistaken for an unhighlighted model explanation. The model-evidence
+panel contains the molecule-level predictions, and the reference panel contains
+the supplied molecule-level ground-truth labels.
 
 ## Ownership boundaries
 

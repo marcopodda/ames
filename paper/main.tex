@@ -1,0 +1,316 @@
+% Draft of the AMES CAM paper (revision 2: journal-article prose).
+% Plan, evidence paths and status tags: see outline.md.
+% Evidence prefixes used in comments:
+%   TEST  = logs/analyze/runs/2026-07-14_20-05-26-test/
+%   VAL   = logs/analyze/runs/2026-07-14_20-05-26-validation/
+%   TRAIN = logs/train/runs/2026-07-14_20-05-26/
+
+\documentclass[pdflatex,sn-mathphys-num]{sn-jnl}
+
+\usepackage{graphicx}%
+\usepackage{multirow}%
+\usepackage{amsmath,amssymb,amsfonts}%
+\usepackage{xcolor}%
+\usepackage{booktabs}%
+\usepackage[title]{appendix}%
+\usepackage{url}%
+\makeatletter\g@addto@macro\UrlBreaks{\do\[\do\]\do\(\do\)\do\,\do\&\do\;\do\=}\makeatother
+
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\later}[1]{\textcolor{blue}{[LATER: #1]}}
+\newcommand{\figplaceholder}[1]{\fbox{\parbox[c][4cm][c]{0.9\linewidth}{\centering\small #1}}}
+
+\raggedbottom
+
+\begin{document}
+
+\title[CAM for molecular GNNs against SMARTS references]{Do class activation maps of molecular graph neural networks find the functional group? An evaluation against SMARTS-defined atom references}
+
+\author*[1]{\fnm{First} \sur{Author}}\email{\todo{email}}
+\affil*[1]{\orgdiv{\todo{department}}, \orgname{\todo{organization}}, \orgaddress{\city{\todo{city}}, \country{\todo{country}}}}
+
+\abstract{Atom attributions for molecular graph neural networks are usually judged by inspection, because the atoms that truly drive a prediction are rarely known. We study a setting in which they are known by construction. A message-passing network was trained to recognize ten functional groups in 7,255 molecules from the Ames mutagenicity collection, with labels assigned by SMARTS rules, and the atoms matched by a second set of core patterns served as the reference for every positive label. Because the network sums atom embeddings before a linear output layer, its class activation maps decompose each logit exactly into atom contributions and a class bias. The network recovers the labels almost perfectly (test macro F1 0.985), but the quality of its attributions depends strongly on the group. Ketones, ethers, carboxylic acids, nitro and hydroxyl groups are localized with a top-$k$ F1 of at least 0.99. Halides, which the network classifies with an F1 of 0.995, are localized poorly: in half of the halide-containing test molecules the halogen is not among the top-ranked atoms, and the top-$k$ F1 is 0.390. Restricting the evaluation to correctly classified molecules leaves these results unchanged. An exact additive decomposition therefore does not ensure that the attribution follows the chemistry that defines the label, and agreement has to be established group by group. \later{one sentence on the method comparison and ablations}}
+
+\keywords{explainable artificial intelligence, graph neural networks, class activation maps, functional groups, SMARTS, attribution evaluation}
+
+\maketitle
+
+%% ===================================================================
+\section{Introduction}\label{sec:intro}
+
+Graph neural networks (GNNs) are now a standard tool for molecular property prediction, and their users routinely ask which atoms a prediction rests on. Attribution methods answer with a score per atom, which is then drawn on the structure and read by a chemist. Whether such a picture is correct is difficult to decide. For most endpoints the atoms that determine the property are not known, and an attribution that looks chemically sensible may still misrepresent what the model computes \cite{jimenezluna2020xai}.
+
+Tasks whose labels are defined by substructure rules remove this difficulty. If a SMARTS pattern decides the label, the atoms it matches are the natural reference for where the evidence should lie, and an attribution can be scored against them atom by atom. This idea has been used to compare attribution methods on synthetic and rule-based molecular tasks \cite{mccloskey2019attribution,sanchezlengeling2020evaluating}. Such tasks do not test whether a model is useful, since the rule itself solves them, but they do test whether an attribution method recovers a mechanism that is known in advance. The reference is not unique, however. A functional group can be delimited in more than one reasonable way, and the choice affects the scores.
+
+Class activation maps (CAMs) \cite{zhou2016cam,pope2019explainability} are an attractive case for this kind of test. When a graph network pools atom embeddings by summation and maps the pooled vector linearly to its logits, the CAM scores of the atoms and the output bias add up to the logit exactly. A disagreement between CAM and the reference can then not be blamed on an approximate attribution procedure. It shows where the learned representation stores the evidence for the class.
+
+Here we train such a network to recognize ten functional groups in molecules from the Ames mutagenicity collection and compare its CAMs with heavy-atom reference masks derived from core SMARTS patterns. The network classifies the groups almost without error, and for most groups its CAMs coincide with the reference. Halides are the exception. They are classified with an F1 of 0.995, yet in half of the halide-containing molecules no halogen atom is among the highest-scoring atoms. This dissociation between a correct prediction and a misplaced attribution is the main result of the study, and we discuss the mechanisms that could produce it.
+\later{one paragraph introducing the comparison with other attribution methods and the ablations}
+
+%% ===================================================================
+\section{Methods}\label{sec:methods}
+
+\subsection{Data and labels}\label{sec:data}
+% Evidence: data/ames/raw/{train,validation,test}.csv; docs/methodology.md.
+
+The data set contains 7,255 molecules taken from the Ames mutagenicity data \todo{confirm source; cite \cite{hansen2009ames} only if it is the origin}, divided at random into 5,078 training, 725 validation and 1,452 test molecules. The mutagenicity label is not used. Each molecule carries ten binary labels (halide, amine, carboxylic ester, ketone, ether, carboxylic acid, arene, carboxylic amide, nitro and hydroxyl). A molecule has on average two positive labels, and 589 molecules (8.1\%) have none (Table~\ref{tab:counts}). No exact or canonical SMILES occurs in more than one split, and class prevalence is similar across splits. Because the split is random rather than scaffold-based, all results refer to molecules drawn from the training distribution. \todo{describe how the split was made and how salts and duplicates were handled}
+
+\begin{table}[h]
+\caption{Number of positive labels for each functional group and split.}\label{tab:counts}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Functional group & Train & Validation & Test \\
+\midrule
+Halide            &   984 & 156 & 276 \\
+Amine             & 1,154 & 156 & 321 \\
+Carboxylic ester  &   515 &  78 & 141 \\
+Ketone            &   496 &  69 & 140 \\
+Ether             &   850 & 119 & 261 \\
+Carboxylic acid   &   405 &  64 & 133 \\
+Arene             & 3,273 & 484 & 940 \\
+Carboxylic amide  &   412 &  57 & 117 \\
+Nitro             &   704 & 105 & 209 \\
+Hydroxyl          & 1,232 & 178 & 343 \\
+\midrule
+Molecules         & 5,078 & 725 & 1,452 \\
+\botrule
+\end{tabular}
+\end{table}
+
+\subsection{Atom reference masks}\label{sec:masks}
+% Evidence: src/ames/settings.py (SMARTS, CORE_SMARTS); src/ames/datamodule/masks.py;
+% docs/methodology.md; TEST/explanation.txt and VAL/explanation.txt (coverage 100%).
+
+Each functional group is described by two SMARTS patterns (Table~\ref{tab:smarts}). The extended pattern is the rule that assigned the label. It encodes the chemical context of the group, for instance the requirement that a halogen be bound to a carbon that is not part of a carbonyl, and it is matched after explicit hydrogens are added \cite{rdkit}. The core pattern selects the heavy atoms that serve as the attribution reference: the halogen for halides, the nitrogen for amines, and the nitrogen with both oxygens for nitro groups. A core match is accepted only where it overlaps a valid extended match, and hydrogens, which are not nodes of the model graph, never enter a mask. Under this procedure the extended patterns reproduce every label in all three splits, and every positive label has a non-empty core mask.
+
+The core patterns embody a choice. They follow the usual chemical delimitation of each group, but a model may legitimately rely on atoms that the extended rule inspects and the core excludes. Section~\ref{sec:halide} shows that this distinction matters for halides.
+
+\subsection{Molecular graphs and model}\label{sec:model}
+% Evidence: src/ames/datamodule/features.py; src/ames/modules/{conv,model,mlp}.py;
+% TRAIN/.hydra/config.yaml; TEST/provenance.json; docs/architecture.md.
+
+Molecules are represented as graphs whose nodes are heavy atoms and whose edges are bonds in both directions. Atom features (22 in total) are one-hot encodings of the element (C, N, O, F, P, S, Cl, Br, I), chirality tag and hybridization, together with degree, formal charge clipped to $\pm 3$, number of attached hydrogens, number of radical electrons, aromaticity and ring membership. Bond features (8 in total) encode bond type, stereochemistry and conjugation.
+
+The first layer projects atom and bond features to 64 dimensions, sums the messages from each atom's neighbors and their bonds, transforms the sum linearly and adds the projected features of the atom itself through a residual connection. Without this residual the first layer would describe an atom only through its neighbors, which displaces evidence away from the atom that carries it. Two GIN layers \cite{xu2019gin} follow, each with a two-layer perceptron of width 128, ReLU activation, layer normalization and a trainable $\epsilon$; they do not use bond features. Atom embeddings are summed into a graph embedding, and a linear layer produces ten logits. The network has 44,620 parameters.
+
+Two design choices follow from the purpose of the study rather than from predictive performance. Sum pooling makes the graph logit additive in atom contributions, which matches the presence of a functional group as a local, countable motif and makes the CAM decomposition below exact. The receptive field of three bonds is large enough to cover the extended pattern around each core, but small enough that evidence cannot drift far from the group.
+
+The network was trained by minimizing binary cross-entropy with Adam \cite{kingma2015adam}, with a learning-rate schedule driven by the validation loss and early stopping on validation macro F1. The model with the best validation macro F1 is analyzed throughout. Hyperparameters were not tuned, since the aim is to examine the attributions of a model that solves the task, not to optimize it. A label is predicted positive when its sigmoid probability is at least 0.5, a fixed threshold that keeps the classification step independent of the evaluation data.
+
+\subsection{Class activation maps}\label{sec:cam}
+% Evidence: src/ames/explain/cam.py; docs/architecture.md (CAM conservation contract);
+% tests/test_model_contracts.py. TEST/provenance.json: distribute_bias = false.
+
+Let $\mathbf{h}_i \in \mathbb{R}^{64}$ be the final embedding of atom $i$, and let $\mathbf{w}_c$ and $b_c$ be the weights and bias of class $c$ in the output layer. Because the readout is a sum,
+\begin{equation}
+  z_c \;=\; \mathbf{w}_c^{\top}\sum_{i\in V}\mathbf{h}_i + b_c \;=\; \sum_{i\in V} s_{i,c} + b_c,
+  \qquad s_{i,c} = \mathbf{w}_c^{\top}\mathbf{h}_i ,
+  \label{eq:cam}
+\end{equation}
+where $z_c$ is the logit of class $c$ and $V$ the set of atoms. We take $s_{i,c}$ as the CAM score of atom $i$ for class $c$. The bias is kept apart from the atom scores, since it is identical for every molecule and carries no information about any atom. \todo{report the maximum absolute deviation between $\sum_i s_{i,c}+b_c$ and $z_c$ on the test set}
+
+The exactness of Eq.~\ref{eq:cam} concerns the readout only. By the time the scores are computed, message passing has mixed information over three bonds, so an atom may score highly because of a group next to it. CAM is therefore exact as a decomposition of the logit and approximate as a statement about which atoms matter.
+
+\later{additional attribution methods and the random and atom-type baselines}
+
+\subsection{Evaluation}\label{sec:metrics}
+% Evidence: src/ames/explain/metrics.py; tests/test_explain_metrics.py; docs/methodology.md.
+
+Classification is summarized by macro-averaged F1, precision and recall at the 0.5 threshold and by macro AUROC and average precision (AP) computed from the logits. Accuracy is not reported, because the large majority of molecule--class pairs are negative.
+
+Attributions are evaluated for every molecule--class pair with a positive label, by comparing the scores $s_{\cdot,c}$ with the core mask of class $c$. Atom-level ROC-AUC and AP are computed from the raw scores without normalization, because both depend only on the ranking of atoms within a molecule. For a thresholded view, the $k$ highest-scoring atoms are selected, with $k$ equal to the size of the reference, and compared with the reference by F1 and Jaccard index; with this choice of $k$, precision, recall and F1 coincide, and no threshold on the scores has to be chosen. Ties are broken in a fixed order. ROC-AUC is undefined when every atom belongs to the reference, which happens in 11 test and 5 validation pairs; these pairs are omitted from ROC-AUC averages. Pair scores are averaged within each class, and the class means are averaged with equal weight (class macro). We also give the mean over all pairs, in which the frequent arene class dominates.
+
+Every attribution metric is reported twice: over all positive labels, and over positive labels that the network predicts correctly. The first answers how well CAM localizes a group in any molecule that contains it; the second removes the influence of classification errors.
+
+All of these metrics measure plausibility, that is, agreement with a reference fixed by people. They do not establish that the network depends on the highlighted atoms. \later{fidelity and faithfulness, Section~\ref{sec:fidelity}}
+
+%% ===================================================================
+\section{Results and Discussion}\label{sec:results}
+
+\subsection{Classification}\label{sec:clf}
+% Evidence: TEST/classification.txt; VAL/classification.txt;
+% TRAIN/csv/metrics.csv (test row; val row at epoch 28).
+
+Because a SMARTS matcher solves the task exactly, classification serves here only to confirm that the network has learned the labelling rules. It has. The test macro F1 is 0.985, with precision 0.995 and recall 0.976, and the macro AUROC and AP are 0.9994 and 0.997; validation values are 0.988, 0.9997 and 0.998 (Table~\ref{tab:clf}). Errors concentrate in the two acyl derivatives, amides (test F1 0.942) and esters (0.967), whose extended patterns impose conditions on the substituents of the carbonyl group. Precision remains above 0.99 for both, so the errors are missed groups rather than false alarms. Over the whole test set, 41 of 2,881 positive labels (1.4\%) are missed, and 16 of 1,466 (1.1\%) on the validation set.
+
+\begin{table}[h]
+\caption{Classification results for each functional group (threshold 0.5). Precision and recall are for the test set.}\label{tab:clf}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{Test} & & Validation \\
+\cmidrule{2-4}\cmidrule{6-6}
+Functional group & F1 & Precision & Recall & & F1 \\
+\midrule
+Halide            & 0.995 & 0.996 & 0.993 & & 0.997 \\
+Amine             & 0.988 & 0.991 & 0.984 & & 1.000 \\
+Carboxylic ester  & 0.967 & 0.993 & 0.943 & & 0.954 \\
+Ketone            & 0.993 & 0.993 & 0.993 & & 1.000 \\
+Ether             & 0.994 & 0.992 & 0.996 & & 1.000 \\
+Carboxylic acid   & 0.992 & 1.000 & 0.985 & & 0.992 \\
+Arene             & 0.997 & 0.999 & 0.996 & & 0.996 \\
+Carboxylic amide  & 0.942 & 0.991 & 0.897 & & 0.956 \\
+Nitro             & 0.990 & 0.995 & 0.986 & & 0.990 \\
+Hydroxyl          & 0.996 & 1.000 & 0.991 & & 1.000 \\
+\midrule
+Macro             & 0.985 & 0.995 & 0.976 & & 0.988 \\
+\botrule
+\end{tabular}
+\end{table}
+
+\subsection{Localization of functional groups by CAM}\label{sec:plaus}
+% Evidence: TEST/explanation_metrics.csv and VAL/explanation_metrics.csv
+% (per-pair rows; class macro, AP and correct-only values computed from them).
+% TEST/explanation.txt reports the pair mean (0.974 / 0.904).
+
+Across all positive test labels, CAM reaches a class-macro atom ROC-AUC of 0.969, AP of 0.941 and top-$k$ F1 of 0.893 (Table~\ref{tab:plaus}). The averages hide a strong dependence on the group (Figure~\ref{fig:perclass}). For ketones, ethers, carboxylic acids, nitro and hydroxyl groups the reference atoms are ranked first in nearly every molecule, with ROC-AUC of at least 0.998 and top-$k$ F1 of at least 0.99. Arenes, amines and amides follow with F1 between 0.90 and 0.97. Esters (ROC-AUC 0.893, F1 0.802) and above all halides (0.855, 0.390) lag behind.
+
+The two kinds of metric respond differently to the size of the reference. Amines have an almost perfect ranking (ROC-AUC 0.991) but a lower F1 (0.909), because their reference is usually a single nitrogen (mean 1.28 atoms): a neighbor scored marginally higher turns the molecule's F1 from one to zero. A low F1 together with a high ROC-AUC thus indicates evidence placed next to the reference rather than far from it. The halide scores cannot be explained in this way, as the hydroxyl reference is equally small (mean 1.78 atoms) and its F1 is 0.994.
+
+Restricting the evaluation to correctly classified labels changes the class macro by at most 0.003 (Table~\ref{tab:plaus}, right). The largest change occurs for amides, whose F1 rises from 0.900 to 0.917 when the 12 missed labels are removed. Poor localization is therefore not a by-product of misclassification: for halides and esters the network reaches the correct decision while placing much of the evidence outside the reference. The validation set reproduces the per-class pattern (Table~\ref{tab:plausval}); the largest difference from the test set is the ester ROC-AUC, 0.870 against 0.893.
+
+\begin{table*}[t]
+\caption{CAM plausibility on the test set. Left: all positive labels. Right: positive labels that the model predicts correctly. $n$: number of (molecule, class) pairs. Ref.: mean number of reference atoms. Class macro: mean of the class values. Pair mean: mean over all pairs.}\label{tab:plaus}
+\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrr@{\hspace{1em}}rrrr@{}}
+\toprule
+ & \multicolumn{6}{c}{All positive labels} & \multicolumn{4}{c}{Correctly classified} \\
+\cmidrule(r){2-7}\cmidrule{8-11}
+Functional group & $n$ & Ref. & ROC-AUC & AP & F1 & Jaccard & $n$ & ROC-AUC & AP & F1 \\
+\midrule
+Halide            & 276 &  2.33 & 0.855 & 0.645 & 0.390 & 0.358 & 274 & 0.854 & 0.642 & 0.386 \\
+Amine             & 321 &  1.28 & 0.991 & 0.952 & 0.909 & 0.900 & 316 & 0.991 & 0.951 & 0.908 \\
+Carboxylic ester  & 141 &  5.05 & 0.893 & 0.892 & 0.802 & 0.690 & 133 & 0.899 & 0.897 & 0.809 \\
+Ketone            & 140 &  2.90 & 1.000 & 1.000 & 1.000 & 1.000 & 139 & 1.000 & 1.000 & 1.000 \\
+Ether             & 261 &  4.21 & 0.999 & 0.996 & 0.990 & 0.986 & 260 & 0.999 & 0.998 & 0.993 \\
+Carboxylic acid   & 133 &  3.41 & 0.999 & 0.997 & 0.990 & 0.985 & 131 & 0.999 & 0.997 & 0.990 \\
+Arene             & 940 & 10.25 & 0.985 & 0.983 & 0.967 & 0.944 & 936 & 0.985 & 0.983 & 0.967 \\
+Carboxylic amide  & 117 &  3.59 & 0.972 & 0.949 & 0.900 & 0.853 & 105 & 0.982 & 0.965 & 0.917 \\
+Nitro             & 209 &  3.66 & 0.998 & 0.997 & 0.990 & 0.985 & 206 & 0.999 & 0.998 & 0.992 \\
+Hydroxyl          & 343 &  1.78 & 0.999 & 0.997 & 0.994 & 0.993 & 340 & 1.000 & 0.999 & 0.997 \\
+\midrule
+Class macro       &       &       & 0.969 & 0.941 & 0.893 & 0.869 &       & 0.971 & 0.943 & 0.896 \\
+Pair mean         & 2,881 &       & 0.974 & 0.947 & 0.904 & 0.884 & 2,840 & 0.974 & 0.948 & 0.906 \\
+\botrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[h]
+\centering
+\figplaceholder{Planned: ROC-AUC and top-$k$ F1 for each functional group, test and validation, all and correctly classified labels. Source: TEST and VAL explanation\_metrics.csv.}
+\caption{CAM localization for each functional group. \todo{make figure; add bootstrap confidence intervals}}\label{fig:perclass}
+\end{figure}
+
+\subsection{Halides: correct prediction, misplaced attribution}\label{sec:halide}
+% Evidence: TEST/classification.txt (halide F1 0.995); TEST/explanation_metrics.csv
+% (halide rows: 138/276 F1 = 0, 80/276 F1 = 1; reference size 1 atom in 114 pairs, 2 in 83).
+% VAL: 77/156 F1 = 0, 50/156 F1 = 1.
+
+Halides show the widest gap between classification and attribution. The network identifies them almost perfectly (test F1 0.995), but its CAMs agree poorly with the halogen atoms (ROC-AUC 0.855, AP 0.645, top-$k$ F1 0.390). The per-molecule F1 is bimodal. In 138 of the 276 halide-containing test molecules no halogen is among the top-$k$ atoms, while in 80 the halogens are recovered exactly; the validation set shows the same split (77 and 50 of 156). The network therefore does not spread halide evidence uniformly around the halogen. It follows one of two regimes, placing the evidence on the halogen in some molecules and elsewhere in others, and the ROC-AUC of 0.855 indicates that in the second regime the halogen still ranks high but not first.
+
+Three mechanisms could produce this behavior, and the present data cannot yet separate them. The first is displacement by message passing. A halogen has a single bond, so after the first layer its identity is also encoded in the attached carbon, and after three layers the carbon can signal the presence of a halide as well as the halogen itself. Nothing in the training objective favors one of the two. The second concerns the reference. The extended halide rule is a statement about a carbon--halogen pair that also constrains the carbon, which must not belong to a carbonyl group. A network that reproduces this rule has to inspect the carbon, and evidence placed there is consistent with the labelling rule, although the core mask counts it as an error. The third is the identity of the halogen: fluorine, chlorine, bromine and iodine have different features and frequencies and may be localized to different degrees. Varying the number of message-passing layers would test the first mechanism, scoring against the extended rather than the core match would test the second, and stratifying by element would test the third.
+
+Esters, the second weak class, have the largest reference among the non-aromatic groups (mean 5.05 atoms) and share their C=O and C--O--C motifs with ketones, acids and ethers, from which they are distinguished only by context. Evidence that discriminates an ester from these groups may lie partly outside the ester core, which would lower its scores without any error in the prediction. We have not tested this explanation.
+
+\begin{figure}[h]
+\centering
+\figplaceholder{Planned: CAM scores beside the core reference mask for a ketone (exact localization), a halide with top-$k$ F1 = 0, and an ester. Source: notebooks/molecule\_explanation.ipynb.}
+\caption{CAM scores and core reference masks for selected test molecules. \todo{select molecules and make figure}}\label{fig:examples}
+\end{figure}
+
+\subsection{Comparison of attribution methods}\label{sec:compare}
+\later{ROC-AUC, AP and F1 for each method and class, with random and atom-type baselines.}
+
+\subsection{Ablations}\label{sec:ablation}
+\later{self contribution on and off; number of GIN layers (first halide mechanism); embedding width; at least five seeds.}
+
+\subsection{Fidelity and faithfulness}\label{sec:fidelity}
+\later{deletion and insertion of top-$k$ atoms and the resulting change in the prediction.}
+
+\subsection{Limitations}\label{sec:limits}
+
+The results come from a single network trained with one seed, so their variation across training runs is unknown. The random split leaves open how CAM behaves on scaffolds absent from training. The core patterns are one defensible delimitation of each group, and a different one would change the scores, most of all for halides and esters. The evaluation measures agreement with a reference, not dependence of the prediction on the highlighted atoms. Finally, the task is easy by construction; good localization here does not imply good localization for endpoints such as mutagenicity, whose relevant substructures are not known in advance.
+
+%% ===================================================================
+\section{Conclusions}\label{sec:concl}
+
+When the reference atoms are known, the CAMs of a small sum-pooled GNN recover seven of ten functional groups closely, recover esters only in part, and fail for halides in half of the molecules even though halides are classified almost without error. The exactness of the CAM decomposition does not prevent this, because exactness holds for the readout and not for the message passing that precedes it. Agreement between attribution and chemistry thus has to be measured for each group, and it depends on how the reference is drawn as much as on the model. \later{conclusions from the method comparison and ablations}
+
+%% ===================================================================
+
+\backmatter
+
+\bmhead{Supplementary information}
+SMARTS patterns (Table~\ref{tab:smarts}) and validation results (Table~\ref{tab:plausval}) are given in the appendix. \todo{training curves; list of misclassified molecules}
+
+\bmhead{Acknowledgements}
+\todo{acknowledgements}
+
+\section*{Declarations}
+\begin{itemize}
+\item Funding: \todo{}
+\item Competing interests: \todo{}
+\item Data availability: \todo{archive and DOI for the data set and the SMARTS patterns; check the data licence}
+\item Code availability: The code is written in Python with PyTorch and PyTorch Geometric \cite{fey2019pyg}. Each analysis records hashes of the model checkpoint and the processed data together with its configuration. \todo{repository, DOI and software versions}
+\item Author contributions: \todo{}
+\end{itemize}
+
+\begin{appendices}
+
+\section{SMARTS patterns}\label{secA:smarts}
+% Evidence: src/ames/settings.py (SMARTS, CORE_SMARTS).
+
+\begin{table*}[h]
+\caption{Extended (detection) and core (reference) SMARTS patterns.}\label{tab:smarts}
+\footnotesize
+\begin{tabular}{@{}lp{0.54\linewidth}l@{}}
+\toprule
+Functional group & Extended pattern & Core pattern \\
+\midrule
+Halide & \path|[CX4,CX3,c;!$([#6]=[OX1])][F,Cl,Br,I]| & \path|[F,Cl,Br,I]| \\
+Amine & \path|[NX3]([#1,#6&!$([CX3]=[O,S,N,C])&!$([#6]([NX3])[N,O,S,P])&!$(C([NX3])#N)])([#1,#6&!$([CX3]=[O,S,N,C])&!$([#6]([NX3])[N,O,S,P])&!$(C([NX3])#N)])[#1,#6&!$([CX3]=[O,S,N,C])&!$([#6]([NX3])[N,O,S,P])&!$(C([NX3])#N)]| & \path|[NX3]| \\
+Carboxylic ester & \path|[#1,#6][CX3](=[OX1])[OX2][#6&!$([CX3]=[OX1,SX1,NX2])]| & \path|[CX3](=[OX1])[OX2][#6]| \\
+Ketone & \path|[#6&!$(C#N)][CX3](=[OX1])[#6&!$(C#N)]| & \path|[CX3](=[OX1])| \\
+Ether & \path|[#6&!$([CX4]([OX2])([#7,O,S,F,Cl,Br,I,P]))&!$([CX3]([OX2])=[OX1,SX1,NX2,C])][OX2][#6&!$([CX4]([OX2])([#7,O,S,F,Cl,Br,I,P]))&!$([CX3]([OX2])=[OX1,SX1,NX2,C])]| & \path|[#6][OX2][#6]| \\
+Carboxylic acid & \path|[#1,#6][CX3](=[OX1])[OX2H1]| & \path|[CX3](=[OX1])[OX2H1]| \\
+Arene & \path|c1ccccc1| & \path|c1ccccc1| \\
+Carboxylic amide & \path|[#1,#6][CX3](=[OX1])[NX3]([#1,#6&!$([CX3]=[OX1,SX1,NX1])])[#1,#6&!$([CX3]=[OX1,SX1,NX1])]| & \path|[CX3](=[OX1])[NX3]| \\
+Nitro & \path|[#6&!$([CX3]=[OX1,SX1])][$([NX3](=[OX1])=[OX1]),$([NX3+](=[OX1])[O-])]| & \path|[NX3+](=[OX1])[O-]| \\
+Hydroxyl & \path|[#6&!$([CX4]([OH1])[#8,#16,#7,#15])&!$([CX3]([OH1])=[OX1,SX1,NH2,C])][OH1]| & \path|[OX2H1]| \\
+\botrule
+\end{tabular}
+\end{table*}
+
+\section{Validation results}\label{secA:val}
+% Evidence: VAL/explanation_metrics.csv.
+
+\begin{table*}[h]
+\caption{CAM plausibility on the validation set. Columns as in Table~\ref{tab:plaus}.}\label{tab:plausval}
+\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrr@{\hspace{1em}}rrrr@{}}
+\toprule
+ & \multicolumn{6}{c}{All positive labels} & \multicolumn{4}{c}{Correctly classified} \\
+\cmidrule(r){2-7}\cmidrule{8-11}
+Functional group & $n$ & Ref. & ROC-AUC & AP & F1 & Jaccard & $n$ & ROC-AUC & AP & F1 \\
+\midrule
+Halide            & 156 &  1.92 & 0.876 & 0.675 & 0.415 & 0.387 & 156 & 0.876 & 0.675 & 0.415 \\
+Amine             & 156 &  1.27 & 0.992 & 0.963 & 0.928 & 0.919 & 156 & 0.992 & 0.963 & 0.928 \\
+Carboxylic ester  &  78 &  5.10 & 0.870 & 0.882 & 0.801 & 0.687 &  72 & 0.869 & 0.882 & 0.806 \\
+Ketone            &  69 &  3.01 & 0.995 & 0.995 & 0.993 & 0.990 &  69 & 0.995 & 0.995 & 0.993 \\
+Ether             & 119 &  3.98 & 1.000 & 1.000 & 1.000 & 1.000 & 119 & 1.000 & 1.000 & 1.000 \\
+Carboxylic acid   &  64 &  3.70 & 0.999 & 0.998 & 0.990 & 0.983 &  63 & 0.999 & 0.997 & 0.989 \\
+Arene             & 484 & 10.26 & 0.983 & 0.983 & 0.972 & 0.952 & 480 & 0.983 & 0.984 & 0.972 \\
+Carboxylic amide  &  57 &  3.58 & 0.965 & 0.949 & 0.919 & 0.888 &  54 & 0.976 & 0.960 & 0.933 \\
+Nitro             & 105 &  3.77 & 0.998 & 0.998 & 0.991 & 0.986 & 103 & 0.998 & 0.998 & 0.991 \\
+Hydroxyl          & 178 &  1.97 & 0.998 & 0.995 & 0.987 & 0.981 & 178 & 0.998 & 0.995 & 0.987 \\
+\midrule
+Class macro       &       &       & 0.968 & 0.944 & 0.900 & 0.877 &       & 0.969 & 0.945 & 0.901 \\
+Pair mean         & 1,466 &       & 0.972 & 0.947 & 0.904 & 0.885 & 1,450 & 0.972 & 0.947 & 0.905 \\
+\botrule
+\end{tabular}
+\end{table*}
+
+\end{appendices}
+
+\bibliography{references}
+
+\end{document}

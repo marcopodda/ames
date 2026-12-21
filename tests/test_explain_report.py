@@ -32,8 +32,8 @@ def test_report_records_metrics_atoms_and_label_mask_inconsistencies(tmp_path):
     assert "![CAM explanation dashboard](25.png)" in report
     assert "| hydroxyl | O2 | O2 | 1.000 | 1.000 | 1.000 | 1.000 |" in report
     assert "**Amine: label–mask inconsistency.**" in report
-    assert "Probable cause: the SMARTS does not cover this valid labeled form" in report
-    assert "annotation-query failure, not evidence that the class label or model prediction is wrong" in report
+    assert "violates the versioned two-stage preprocessing contract" in report
+    assert "Rebuild the processed dataset or audit the detection/core pairing" in report
     assert "not final chemical adjudications" in report
 
     output_path = tmp_path / "25.md"

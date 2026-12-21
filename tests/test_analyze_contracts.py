@@ -5,8 +5,9 @@ import pandas as pd
 from omegaconf import OmegaConf
 
 from ames import settings
-from ames.analysis.artifacts import load_analysis_run
+from ames.analysis.artifacts import is_current, load_analysis_run
 from ames.analyze import write_analysis_artifacts
+from ames.datamodule.dataset import MolDataset, preprocessing_key
 
 
 def test_analysis_artifacts_are_human_and_machine_readable(tmp_path):
@@ -52,7 +53,7 @@ def test_analysis_artifacts_are_human_and_machine_readable(tmp_path):
     }
     provenance = {
         "checkpoint": {"path": tmp_path / "model.ckpt"},
-        "dataset": {"partition": "test"},
+        "dataset": {"partition": "test", "cache_version": MolDataset.CACHE_VERSION},
         "model": OmegaConf.create({"layers": 2}),
     }
 
@@ -109,3 +110,15 @@ def test_analysis_artifacts_are_human_and_machine_readable(tmp_path):
     assert results["pred"][0] == 0
     assert ground_truth.shape == (2, 1)
     assert metrics["f1"] == 1.0
+
+
+def test_stale_analysis_runs_are_rejected_unless_allowed(tmp_path):
+    provenance = tmp_path / "provenance.json"
+    provenance.write_text(json.dumps({"dataset": {"cache_version": MolDataset.CACHE_VERSION - 1}}))
+    assert not is_current(tmp_path)
+
+    provenance.write_text(json.dumps({"dataset": {"preprocessing_key": "different"}}))
+    assert not is_current(tmp_path)
+
+    provenance.write_text(json.dumps({"dataset": {"preprocessing_key": preprocessing_key()}}))
+    assert is_current(tmp_path)

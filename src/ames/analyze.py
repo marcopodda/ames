@@ -1,28 +1,26 @@
 """Hydra entry point for reproducible dataset-wide analysis."""
 
-import hashlib
 import json
-import platform
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
 import hydra
 import numpy as np
 import pandas as pd
-import torch
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
 from ames import settings
 from ames.analysis.dataset import (
-    evaluate_dataset,
     format_classification_report,
     format_explanation_report,
+    run_model,
+    summarize,
 )
-from ames.datamodule.dataset import MolDataset
+from ames.datamodule.dataset import MolDataset, preprocessing_key, train_overlap
 from ames.modules.model import Model
 from ames.utils import RankedLogger, configure_runtime, task_wrapper
+from ames.utils.provenance import run_identity, sha256, write_json
 
 log = RankedLogger(__name__, rank_zero_only=True)
 
@@ -38,26 +36,54 @@ def analyze(cfg: DictConfig) -> tuple[dict[str, Any], dict[str, Any]]:
 
     log.info(f"Loading checkpoint: {checkpoint}")
     model = Model.load_from_checkpoint(checkpoint, weights_only=False)
-    model.analysis_checkpoint_path = checkpoint
-    dataset = MolDataset(cfg.partition, root=Path(cfg.paths.data_dir) / "ames")
-    cache_path = Path(cfg.cache_path) if cfg.use_cache else None
+    data_root = Path(cfg.paths.data_dir) / "ames"
+    dataset = MolDataset(cfg.partition, root=data_root)
 
-    overview, table, predictions, cam_data, explanation_metrics = evaluate_dataset(
+    predictions, cam_data, explanation_metrics, timing = run_model(
         model,
         dataset,
         batch_size=cfg.batch_size,
         device=cfg.device,
         distribute_bias=cfg.distribute_bias,
-        cache_path=cache_path,
-        return_artifacts=True,
     )
-    classification = format_classification_report(
-        overview, table, partition=cfg.partition
+    # Stereoisomers of training molecules have identical labels; flag them so
+    # results can also be reported on molecules with no train counterpart.
+    overlap = np.asarray(
+        train_overlap(predictions["smiles"], root=data_root)
+        if cfg.partition != "train"
+        else np.zeros(len(predictions), dtype=bool)
     )
-    explanation = format_explanation_report(overview, table, partition=cfg.partition)
-    print(classification)
-    print()
-    print(explanation)
+    predictions.insert(2, "train_stereo_overlap", overlap)
+    explanation_metrics.insert(
+        2,
+        "train_stereo_overlap",
+        overlap[explanation_metrics["molecule_index"].to_numpy()],
+    )
+
+    overview, table = summarize(predictions, explanation_metrics)
+    overview.update(timing)
+    reports = [
+        format_classification_report(overview, table, partition=cfg.partition),
+        format_explanation_report(overview, table, partition=cfg.partition),
+    ]
+    subsets = {}
+    if overlap.any():
+        subset_overview, subset_table = summarize(
+            predictions, explanation_metrics, molecules=~overlap
+        )
+        label = "no train stereoisomer"
+        subsets["no_train_stereo_overlap"] = (subset_overview, subset_table)
+        overview["train_stereo_overlap_molecules"] = int(overlap.sum())
+        reports += [
+            format_classification_report(
+                subset_overview, subset_table, partition=cfg.partition, subset=label
+            ),
+            format_explanation_report(
+                subset_overview, subset_table, partition=cfg.partition, subset=label
+            ),
+        ]
+    for report in reports:
+        print(report, end="\n\n")
 
     output_dir = Path(HydraConfig.get().runtime.output_dir)
     provenance = build_provenance(cfg, checkpoint, dataset, model, overview)
@@ -68,9 +94,10 @@ def analyze(cfg: DictConfig) -> tuple[dict[str, Any], dict[str, Any]]:
         predictions,
         cam_data,
         explanation_metrics,
-        classification,
-        explanation,
+        reports[0],
+        reports[1],
         provenance,
+        subsets=subsets,
     )
     return overview, {
         "cfg": cfg,
@@ -91,10 +118,18 @@ def write_analysis_artifacts(
     classification_report,
     explanation_report,
     provenance,
+    *,
+    subsets=None,
 ):
-    """Write human-readable reports and machine-readable analysis artifacts."""
+    """Write human-readable reports and machine-readable analysis artifacts.
+
+    ``subsets`` maps a name to an ``(overview, table)`` pair. Each subset gets
+    ``per_class_<name>.csv``, reports appended to the text files, and an entry
+    under ``subsets`` in ``overview.json``.
+    """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    subsets = subsets or {}
     (output_dir / "classification.txt").write_text(
         f"{classification_report}\n", encoding="utf-8"
     )
@@ -103,6 +138,18 @@ def write_analysis_artifacts(
     )
     table.to_csv(output_dir / "per_class.csv", index=False)
     partition = provenance["dataset"]["partition"]
+    for name, (subset_overview, subset_table) in subsets.items():
+        subset_table.to_csv(output_dir / f"per_class_{name}.csv", index=False)
+        label = name.replace("_", " ")
+        for filename, formatter in (
+            ("classification.txt", format_classification_report),
+            ("explanation.txt", format_explanation_report),
+        ):
+            report = formatter(subset_overview, subset_table, partition=partition, subset=label)
+            with (output_dir / filename).open("a", encoding="utf-8") as handle:
+                handle.write(f"\n{report}\n")
+    if subsets:
+        overview = {**overview, "subsets": {name: values[0] for name, values in subsets.items()}}
     prediction_columns = [f"prediction_{name}" for name in settings.SMARTS_NAMES]
     binary_predictions = predictions[["molecule_index", "smiles", *prediction_columns]]
     binary_predictions = binary_predictions.rename(
@@ -115,8 +162,8 @@ def write_analysis_artifacts(
     explanation_metrics.to_csv(output_dir / "explanation_metrics.csv", index=False)
     classification_errors(predictions).to_csv(output_dir / "errors.csv", index=False)
     np.savez_compressed(output_dir / "cam_values.npz", **cam_data)
-    _write_json(output_dir / "overview.json", overview)
-    _write_json(output_dir / "provenance.json", provenance)
+    write_json(output_dir / "overview.json", overview)
+    write_json(output_dir / "provenance.json", provenance)
 
 
 def classification_errors(predictions):
@@ -157,17 +204,21 @@ def classification_errors(predictions):
 def build_provenance(cfg, checkpoint, dataset, model, overview):
     """Describe the exact checkpoint, data artifact, code environment, and policy."""
     processed_path = Path(dataset.processed_paths[0]).resolve()
+    data_dir = Path(cfg.paths.data_dir) / "ames"
     return {
+        **run_identity(data_dir=data_dir),
         "checkpoint": {
             "path": checkpoint,
-            "sha256": _sha256(checkpoint),
+            "sha256": sha256(checkpoint),
             "size": checkpoint.stat().st_size,
         },
+        "training": training_provenance(checkpoint),
         "dataset": {
             "partition": cfg.partition,
             "processed_path": processed_path,
-            "sha256": _sha256(processed_path),
+            "sha256": sha256(processed_path),
             "cache_version": dataset.CACHE_VERSION,
+            "preprocessing_key": preprocessing_key(),
             "molecules": len(dataset),
         },
         "evaluation": {
@@ -175,49 +226,30 @@ def build_provenance(cfg, checkpoint, dataset, model, overview):
             "batch_size": cfg.batch_size,
             "device": overview["device"],
             "distribute_bias": cfg.distribute_bias,
-            "cache_hit": overview["cache_hit"],
             "class_order": settings.SMARTS_NAMES,
         },
         "model_hyperparameters": dict(model.hparams),
-        "software": {
-            "ames": version("ames"),
-            "python": platform.python_version(),
-            "torch": torch.__version__,
-        },
     }
 
 
-def _sha256(path):
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _write_json(path, values):
-    Path(path).write_text(
-        json.dumps(_json_ready(values), indent=2, sort_keys=True, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-
-
-def _json_ready(value):
-    if OmegaConf.is_config(value):
-        return _json_ready(OmegaConf.to_container(value, resolve=True))
-    if isinstance(value, dict):
-        return {str(key): _json_ready(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_ready(item) for item in value]
-    if isinstance(value, Path):
-        return value.as_posix()
-    if isinstance(value, torch.Tensor):
-        return _json_ready(value.detach().cpu().tolist())
-    if isinstance(value, np.generic):
-        return _json_ready(value.item())
-    if isinstance(value, float) and not np.isfinite(value):
+def training_provenance(checkpoint):
+    """Read the training run's seed and identity next to its checkpoint, if present."""
+    run_dir = checkpoint.parent.parent if checkpoint.parent.name == "checkpoints" else None
+    if run_dir is None:
         return None
-    return value
+    saved = run_dir / "provenance.json"
+    if saved.is_file():
+        values = json.loads(saved.read_text(encoding="utf-8"))
+        return {
+            "run_dir": run_dir,
+            "seed": values.get("seed"),
+            "git": values.get("git"),
+            "raw_data_sha256": values.get("raw_data_sha256"),
+        }
+    hydra_config = run_dir / ".hydra" / "config.yaml"
+    if hydra_config.is_file():
+        return {"run_dir": run_dir, "seed": OmegaConf.load(hydra_config).get("seed")}
+    return {"run_dir": run_dir, "seed": None}
 
 
 @hydra.main(
