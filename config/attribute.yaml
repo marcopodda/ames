@@ -1,0 +1,28 @@
+# @package _global_
+
+defaults:
+  - paths: default
+  - hydra: default
+  - _self_
+
+task_name: attribute
+print_config: true
+
+# Select the checkpoint explicitly, as for ames-analyze.
+ckpt_path: ???
+partition: test
+# Settings shared with the SMILES-model benchmark in gxai-eval/llm_xai.
+methods: [ig, shap, deeplift, saliency, occlusion]
+n_steps: 50
+n_samples: 50
+# torch.manual_seed(seed + pair) before every molecule/label pair.
+seed: 42
+# positive: only labels the molecule carries (what the benchmark scores); all: every label.
+labels: positive
+device: cpu
+# Limit for smoke runs; null processes the whole split.
+max_molecules: null
+
+hydra:
+  run:
+    dir: ${paths.log_dir}/${task_name}/runs/${checkpoint_run_name:${ckpt_path}}-${partition}
