@@ -51,19 +51,18 @@ def test_structural_dimensions_are_canonical_and_checkpoint_compatible():
         complete_mp_params({"dim_output": 9})
 
 
-def test_mixconv_self_contribution_is_optional_and_disabled_by_default():
-    layer = MixConv(in_channels=2, edge_channels=1, out_channels=2)
+def test_mixconv_self_contribution_adds_the_atom_encoding():
+    layer = MixConv(dim=2, self_contribution=False)
     nodes = torch.eye(2)
     edge_index = torch.empty((2, 0), dtype=torch.long)
-    edge_attr = torch.empty((0, 1))
+    edge_attr = torch.empty((0, 2))
 
     without_self = layer(nodes, edge_index, edge_attr)
     layer.self_contribution = True
     with_self = layer(nodes, edge_index, edge_attr)
 
     torch.testing.assert_close(without_self[0], without_self[1])
-    assert not torch.equal(with_self[0], with_self[1])
-    torch.testing.assert_close(with_self - without_self, layer.nodes_lin(nodes))
+    torch.testing.assert_close(with_self - without_self, nodes)
 
 
 def test_model_loss_is_finite_and_backpropagates():
@@ -174,7 +173,7 @@ def test_architecture_check_rejects_a_parameter_free_difference(tmp_path):
         {"num_layers": 1, "dim_embedding": 8, "self_contribution": True}, checkpoint
     )
     with pytest.raises(ValueError, match="self_contribution"):
-        require_matching_architecture({"num_layers": 1, "dim_embedding": 8}, checkpoint)
+        require_matching_architecture({"num_layers": 1, "dim_embedding": 8, "self_contribution": False}, checkpoint)
 
 
 def test_checkpoint_loading_restores_the_saved_architecture(tmp_path):
@@ -187,3 +186,46 @@ def test_checkpoint_loading_restores_the_saved_architecture(tmp_path):
 
     assert loaded.mpnet.mix.self_contribution is True
     torch.testing.assert_close(loaded.eval()(batch), model.eval()(batch))
+
+
+@pytest.mark.parametrize(("readout", "views"), [("last", 1), ("local", 2), ("all", 4)])
+def test_readout_variants_keep_cam_an_exact_logit_decomposition(readout, views):
+    model = Model(
+        mp_params={"num_layers": 2, "dim_embedding": 16, "readout": readout},
+        opt_params={"lr": 1e-3},
+        sched_params=None,
+    )
+    assert model.mpnet.out.in_features == 16 * views
+    graph = from_smiles("ClCc1ccccc1")
+    graph.y = torch.zeros(1, 10)
+
+    result = cam(model, Batch.from_data_list([graph]))
+
+    assert result["imp"].shape == (8, 10)
+    torch.testing.assert_close(result["imp"].sum(0) + result["bias"], result["logits"], rtol=1e-5, atol=1e-5)
+
+
+def test_local_readout_carries_the_neighbour_free_atom_encoding():
+    model = Model(
+        mp_params={"num_layers": 2, "dim_embedding": 16, "readout": "local"},
+        opt_params={"lr": 1e-3},
+        sched_params=None,
+    )
+    graph = from_smiles("CCCl")
+    net = model.mpnet
+    embeddings = net.get_node_embeddings(graph.x, graph.edge_index, graph.edge_attr)
+    torch.testing.assert_close(embeddings[:, :16], net.enc_node(graph.x))
+    # The atom view of an atom does not change when its neighbours do.
+    other = from_smiles("CCBr")
+    other_embeddings = net.get_node_embeddings(other.x, other.edge_index, other.edge_attr)
+    torch.testing.assert_close(other_embeddings[0, :16], embeddings[0, :16])
+
+
+def test_readout_is_validated_and_checked_against_the_checkpoint(tmp_path):
+    with pytest.raises(ValueError, match="readout must be"):
+        Model(mp_params={"num_layers": 1, "dim_embedding": 8, "readout": "mean"}, opt_params={"lr": 1e-3}, sched_params=None)
+    checkpoint = tmp_path / "model.ckpt"
+    save_model_checkpoint(checkpoint, self_contribution=True)
+    require_matching_architecture({"num_layers": 1, "dim_embedding": 8}, checkpoint)
+    with pytest.raises(ValueError, match="readout"):
+        require_matching_architecture({"num_layers": 1, "dim_embedding": 8, "readout": "last"}, checkpoint)

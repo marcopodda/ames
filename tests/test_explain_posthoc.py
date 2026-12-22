@@ -65,3 +65,9 @@ def test_seeded_shap_is_reproducible_and_unknown_methods_raise():
     np.testing.assert_array_equal(first["shap"], second["shap"])
     with pytest.raises(ValueError, match="unknown"):
         attribute_graph(network, graph, [0], methods=("gnnexplainer",))
+
+
+def test_posthoc_methods_run_on_a_multi_layer_readout():
+    net = MPNetwork(num_layers=2, dim_nodes=22, dim_edges=8, dim_embedding=16, dim_output=10, readout="all").eval()
+    values = attribute_graph(net, from_smiles("CCCl"), [0], methods=("ig", "occlusion"), n_steps=8)
+    assert all(np.isfinite(v).all() for v in values.values())

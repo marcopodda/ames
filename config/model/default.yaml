@@ -2,9 +2,13 @@ _target_: ames.modules.model.Model
 mp_params:
   num_layers: 2
   dim_embedding: 64
-  # Keep false to reproduce existing checkpoints/results. Enable only for a
-  # newly trained model when testing atom-centered CAM localization.
-  self_contribution: false
+  # The paper model: linear atom/bond encoders, MixConv with the atom's own
+  # encoding as a residual, GIN layers, and a readout over every view of each
+  # atom (atom encoding, MixConv output, each GIN output). CAM stays exact.
+  # Ablation ladder: readout=last (base) and readout=local (atom encoding + last
+  # layer).
+  self_contribution: true
+  readout: all
 opt_params:
   lr: 5e-3
 sched_params:

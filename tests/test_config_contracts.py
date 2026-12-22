@@ -42,8 +42,9 @@ def test_scheduler_runs_before_early_stopping():
 def test_structural_model_dimensions_are_not_hydra_options():
     cfg = compose_train()
 
-    assert set(cfg.model.mp_params) == {"num_layers", "dim_embedding", "self_contribution"}
-    assert cfg.model.mp_params.self_contribution is False
+    assert set(cfg.model.mp_params) == {"num_layers", "dim_embedding", "self_contribution", "readout"}
+    assert cfg.model.mp_params.self_contribution is True
+    assert cfg.model.mp_params.readout == "all"
 
 
 def test_optuna_uses_the_validation_contract_and_log_lr_search():
@@ -61,7 +62,7 @@ def test_tensorboard_backend_is_installed():
 
 
 def test_analysis_config_requires_explicit_checkpoint():
-    checkpoint = "/tmp/logs/train/runs/2026-07-15_01-02-03/checkpoints/epoch_001.ckpt"
+    checkpoint = "/tmp/logs/train/runs/2026-12-22_01-02-03/checkpoints/epoch_001.ckpt"
     cfg = compose_analyze(f"ckpt_path={checkpoint}")
 
     assert cfg.ckpt_path == checkpoint
@@ -69,14 +70,14 @@ def test_analysis_config_requires_explicit_checkpoint():
     assert cfg.batch_size == 512
     assert cfg.device is None
     assert "use_cache" not in cfg
-    assert cfg.hydra.run.dir.endswith("/analyze/runs/2026-07-15_01-02-03-test")
+    assert cfg.hydra.run.dir.endswith("/analyze/runs/2026-12-22_01-02-03-test")
     assert cfg.hydra.job.chdir is False
 
 
 def test_analysis_run_name_keeps_multirun_trials_distinct():
-    checkpoint = "/tmp/logs/train/multiruns/2026-07-15_01-02-03/7/checkpoints/epoch.ckpt"
+    checkpoint = "/tmp/logs/train/multiruns/2026-12-22_01-02-03/7/checkpoints/epoch.ckpt"
 
-    assert settings.checkpoint_run_name(checkpoint) == "2026-07-15_01-02-03-7"
+    assert settings.checkpoint_run_name(checkpoint) == "2026-12-22_01-02-03-7"
 
 
 def test_training_budget_lets_early_stopping_decide():
@@ -90,6 +91,7 @@ def test_paper_experiment_selects_the_reported_architecture():
     cfg = compose_train("+experiment=paper")
 
     assert cfg.model.mp_params.self_contribution is True
+    assert cfg.model.mp_params.readout == "all"
     assert cfg.model.mp_params.num_layers == 2
     assert cfg.model.mp_params.dim_embedding == 64
     assert cfg.trainer.precision == "16-mixed"

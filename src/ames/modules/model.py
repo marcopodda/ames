@@ -50,7 +50,7 @@ def require_matching_architecture(mp_params: dict, checkpoint_path) -> None:
     Some options (for example ``self_contribution``) add no parameters, so a
     state dict loads without error into the wrong architecture.
     """
-    defaults = {"self_contribution": False}
+    defaults = {"self_contribution": True, "readout": "all"}
     configured = {**defaults, **complete_mp_params(dict(mp_params))}
     saved = {**defaults, **checkpoint_mp_params(checkpoint_path)}
     keys = set(configured) | set(saved)

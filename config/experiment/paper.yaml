@@ -1,12 +1,8 @@
 # @package _global_
 
 # Settings of the model reported in the paper. Use for every new paper run:
-#   ames-train +experiment=paper seed=1
-# Ablations override single keys, for example
-#   ames-train -m +experiment=paper seed=1,2,3,4,5 model.mp_params.self_contribution=true,false
-#
-# The July 2026 checkpoint (logs/train/runs/2026-07-14_20-05-26) used these
-# settings with trainer.max_epochs=30. Add that override to reproduce it.
+#   ames-train +experiment=paper seed=1234
+# scripts/run_experiments.sh runs the seeds, depths and readout ablations.
 
 defaults:
   - override /trainer: gpu
@@ -16,5 +12,6 @@ model:
     num_layers: 2
     dim_embedding: 64
     self_contribution: true
+    readout: all
 
 seed: 1234
