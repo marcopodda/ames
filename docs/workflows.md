@@ -35,15 +35,21 @@ Environment overrides should be absolute. `DATA_DIR` is the parent of the
 # Explicit CUDA mixed precision
 .venv/bin/ames-train trainer=gpu
 
-# Paper settings; seeds and ablations through multirun
-.venv/bin/ames-train +experiment=paper seed=1
-.venv/bin/ames-train -m +experiment=paper seed=1,2,3,4,5 model.mp_params.self_contribution=true,false
+# Paper model, one seed
+.venv/bin/ames-train +experiment=paper seed=1234
+
+# Every paper experiment end to end (needs ../gxai-eval)
+scripts/run_experiments.sh
 
 # Test a specific checkpoint
 .venv/bin/ames-eval trainer=cpu ckpt_path=/absolute/path/to/model.ckpt
 
 # Reproducible reports, predictions, and CAM values for one split
 .venv/bin/ames-analyze ckpt_path=/absolute/path/to/model.ckpt partition=test
+
+# Post-hoc attributions, then the paper analyses, for the same checkpoint
+.venv/bin/ames-attribute ckpt_path=/absolute/path/to/model.ckpt
+.venv/bin/ames-paper-analysis ckpt_path=/absolute/path/to/model.ckpt
 
 # Optuna search; tuner config activates multirun mode
 .venv/bin/ames-train tuner=optuna
@@ -56,7 +62,7 @@ Environment overrides should be absolute. `DATA_DIR` is the parent of the
 Use absolute checkpoint paths for reproducible commands. Maintained notebooks
 read completed runs with `ames.analysis.artifacts.load_analysis_run()` and do
 not select checkpoints or evaluate datasets. Pass the training datetime plus
-partition (for example, `2026-07-14_20-05-26-test`) to pin a notebook to one
+partition (for example, `paper-7-test`) to pin a notebook to one
 run; omitting it selects the latest complete analysis made with the current
 preprocessing. Older runs raise an error unless `allow_stale=True`.
 

@@ -84,21 +84,27 @@ Fixed structural dimensions come from source constants, not Hydra:
 or user-supplied values. Old checkpoints that contain the correct dimensions
 remain loadable.
 
-The initial `MixConv` projects node and bond features, aggregates neighbour/bond
-messages, and applies a linear transformation. `self_contribution` optionally
-adds the central atom's projected features as a parameter-free residual:
+The paper model encodes atoms and bonds linearly, `a_i = W_a x_i` and
+`e_ij = W_e b_ij`, with no neighbour information. `MixConv` then aggregates
+neighbour/bond messages and applies a linear transformation;
+`self_contribution` adds the atom's own encoding as a parameter-free residual:
 
 ```text
-node_output = transformed_neighbour_messages + projected_self
+node_output = transformed_neighbour_messages + a_self
 ```
 
-It is false in the default model config (ablation baseline) and true in
-`config/experiment/paper.yaml`, which matches the reported July 2026
-checkpoint. The residual adds no parameters, so both architectures share
-state-dict keys: `ames-eval` and `ames-analyze` build the model from the
+The readout pools, per atom, the views selected by `readout`: `all` (the paper
+model: atom encoding, MixConv output and every GIN output), `local` (atom
+encoding and last layer) or `last` (last layer). The head is linear, so CAM is
+an exact per-atom decomposition for every readout. `last` and `local` are the
+ablation ladder.
+
+Both the default model config and `config/experiment/paper.yaml` select the
+paper model. `self_contribution` adds no parameters, so two architectures can
+share state-dict keys: `ames-eval` and `ames-analyze` build the model from the
 checkpoint's hyperparameters, and resuming training fails on a mismatch.
 
-Subsequent GIN layers do not consume edge attributes. Graph readout is
+GIN layers do not consume edge attributes. Graph pooling is
 `global_add_pool`; changing pooling changes both model behavior and the CAM
 derivation.
 

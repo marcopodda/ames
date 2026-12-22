@@ -105,8 +105,11 @@ src/ames/
     conv.py               MixConv and GIN-based MPNetwork
     mlp.py                MLP used inside each GIN layer
     model.py              Lightning module, metrics, optimizer, predictions
+  attribute.py            post-hoc attributions (ames-attribute) for one checkpoint
+  paper_analysis.py       paper analyses on one checkpoint (ames-paper-analysis)
   explain/
     cam.py                node-level class activation contributions
+    posthoc.py            IG, GradientSHAP, DeepLift, saliency, occlusion per atom
     metrics.py            explanation localization metrics
   analysis/
     dataset.py            batched dataset evaluation and tabulated reports
@@ -134,6 +137,7 @@ notebooks/
   run_comparison.ipynb    classification and CAM stability across runs
 logs/                      ignored Hydra/Lightning outputs and checkpoints
 tests/                     lightweight pytest public-contract checks
+scripts/run_experiments.sh all paper experiments end to end (needs ../gxai-eval)
 docs/                      durable architecture, workflow, and methodology guides
 ```
 
@@ -193,21 +197,27 @@ Never reorder or rename entries in isolation.
 
 ## Model and training flow
 
-The forward path is:
+The paper model's forward path is:
 
 ```text
-SMILES -> RDKit graph -> MixConv(node + bond features)
-       -> repeated GINConv(MLP) -> global_add_pool
-       -> Linear(embedding, 10) -> graph logits
+SMILES -> RDKit graph -> a_i = W_a x_i, e_ij = W_e b_ij   (linear encoders, no neighbours)
+       -> MixConv(a, e) -> repeated GINConv(MLP)
+       -> per atom [a_i ; h_i^mix ; h_i^1 ; ... ; h_i^L] -> global_add_pool
+       -> Linear(views * embedding, 10) -> graph logits
 ```
 
-`MixConv` first projects node and edge features, concatenates each source-node
-message with its edge embedding, sums incoming messages, then applies a final
-linear layer after ReLU. `mp_params.self_contribution` optionally adds the
-central atom's projected features as a parameter-free residual. It is false
-in `config/model/default.yaml` (the ablation baseline) and true in
-`config/experiment/paper.yaml`; the reported July 2026 checkpoint uses true.
-The two settings are different architectures with identical state-dict keys. Subsequent GIN layers do not use edge attributes.
+`MixConv` concatenates each source-node message with its edge embedding, sums
+incoming messages, then applies a linear layer after ReLU;
+`mp_params.self_contribution` adds the atom's own encoding as a parameter-free
+residual. GIN layers do not use edge attributes. `mp_params.readout` picks the
+per-atom views pooled into the head: `all` (the paper model), `local` (atom
+encoding + last layer) or `last` (last layer only). `last` and `local` are the
+ablation ladder: base, + atom encoding, + every layer. Every variant keeps CAM
+an exact logit decomposition.
+
+`config/model/default.yaml` and `config/experiment/paper.yaml` both select the
+paper model (`readout: all`, `self_contribution: true`). `self_contribution`
+adds no parameters, so two architectures can share state-dict keys.
 Graph embeddings use sum pooling, which is essential to the CAM decomposition.
 
 `Model` uses `BCEWithLogitsLoss`; prediction uses the fixed, inclusive 0.5
@@ -396,8 +406,13 @@ validation analysis and then evaluated unchanged on test.
   automatic accelerator selection, and seed 1234.
 - `config/eval.yaml`: requires `ckpt_path`; evaluates the test split only; has
   no model group because the architecture comes from the checkpoint.
-- `config/experiment/paper.yaml`: settings of the reported model
-  (`self_contribution: true`, GPU mixed precision). Use `+experiment=paper`.
+- `config/experiment/paper.yaml`: settings of the reported model (encoder,
+  all-layer readout, `self_contribution: true`, GPU mixed precision). Use `+experiment=paper`.
+- `config/attribute.yaml`: requires `ckpt_path`; post-hoc attributions for the
+  positive labels of one split, written to `attributions.npz`.
+- `config/paper_analysis.yaml`: requires `ckpt_path`; reads that checkpoint's
+  analyze and attribute runs and writes the paper tables, figures and
+  `report.md`.
 - `config/analyze.yaml`: requires `ckpt_path`; produces dataset analysis reports
   predictions, packed CAM values, and provenance for one split.
 - `config/model/default.yaml`: tunable architecture, Adam settings, and plateau

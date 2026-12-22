@@ -99,21 +99,28 @@ checkpointing, early stopping, and a plateau scheduler.
 Checkpointing, early stopping, and tuning monitor current macro `val/f1`; the
 learning-rate scheduler monitors the smoother epoch-level `val/loss`.
 
-The initial message-passing layer can optionally retain each atom's own
-projected features through a residual contribution (`self_contribution`). The
-reported model uses it. Train with the paper settings:
+The paper model encodes atoms and bonds linearly, runs MixConv (with the atom's
+own encoding as a residual, `self_contribution`) and two GIN layers, and pools
+every view of each atom into a linear head: atom encoding, MixConv output and
+each GIN output (`readout: all`). CAM stays an exact per-atom decomposition.
+`readout: last` and `readout: local` are its ablations. Train with the paper
+settings:
 
 ```bash
 .venv/bin/ames-train +experiment=paper seed=1
-# seeds and ablations
-.venv/bin/ames-train -m +experiment=paper seed=1,2,3,4,5 \
-  model.mp_params.self_contribution=true,false
 ```
 
-The July 2026 checkpoint used the paper settings with `trainer.max_epochs=30`.
-The plain default (`self_contribution=false`) is the ablation baseline. The
-option adds no parameters, so checkpoints with either value have the same keys;
-evaluation and analysis therefore always read the architecture from the
+All paper experiments (readout ladder x GIN depth 0-3 x five seeds, then
+analysis, post-hoc attributions, gxai-eval scoring, bootstrap tables and the
+paper analyses) run with one command; it expects gxai-eval checked out next to
+this repository:
+
+```bash
+scripts/run_experiments.sh
+```
+
+`self_contribution` adds no parameters, so checkpoints with either value have
+the same keys; evaluation and analysis therefore always read the architecture from the
 checkpoint, and resuming training fails if the config does not match.
 
 Useful overrides:
@@ -335,7 +342,7 @@ probability and distance from the fixed 0.5 threshold.
 
 Both maintained notebooks call `load_analysis_run()`. With no argument it loads
 the latest complete directory under `logs/analyze/runs/` made with the current
-preprocessing; pass a run name such as `2026-07-14_20-05-26-test` to pin a run.
+preprocessing; pass a run name such as `paper-7-test` to pin a run.
 Runs made with older preprocessing (for example version-3 masks) raise an error
 unless `allow_stale=True`. The notebooks do not load a
 checkpoint, rebuild a dataset, or rerun inference.

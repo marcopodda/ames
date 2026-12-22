@@ -2,9 +2,10 @@
 
 Date: 2026-12-01. Source: linked folder `/home/user/code/ames`.
 Evidence paths below are relative to the repo root. Abbreviations:
-`TEST` = `logs/analyze/runs/2026-07-14_20-05-26-test/`,
-`VAL` = `logs/analyze/runs/2026-07-14_20-05-26-validation/`,
-`TRAIN` = `logs/train/runs/2026-07-14_20-05-26/`.
+`TEST` = `logs/analyze/runs/paper-<job>-test/`,
+`VAL` = `logs/analyze/runs/paper-<job>-validation/`,
+`TRAIN` = `logs/train/multiruns/paper/<job>/`, where `<job>` is the paper model
+(readout=all, depth 2) from `scripts/run_experiments.sh`.
 
 Tags: **[HAVE]** evidence exists now. **[NEW]** needs a new analysis on the
 existing checkpoint (no retraining). **[LATER]** needs new runs (other
@@ -77,14 +78,15 @@ halide finding, what other methods and ablations add.
 - Table S2: full extended and core SMARTS list. **[NEW]** export from code.
 
 ### 2.3 Model
-- MixConv (node + bond messages), 2 GIN layers, dim 64, sum pooling, linear
-  head; `self_contribution=true`. 22 node / 8 bond features. Evidence:
+- Linear atom and bond encoders, MixConv (node + bond messages,
+  `self_contribution=true`), 2 GIN layers, dim 64, readout over every atom
+  view (atom encoding, MixConv output, each GIN output), sum pooling, linear
+  head. 22 node / 8 bond features. Evidence:
   `TRAIN/.hydra/config.yaml`, `TEST/provenance.json`, `docs/architecture.md`.
 - Training: BCE, Adam lr 5e-3, ReduceLROnPlateau on `val/loss`, checkpoint
-  and early stop on macro `val/f1`, 30 epochs max, best `epoch_028.ckpt`,
-  seed 1234, 16-mixed, `deterministic: false`. Evidence: config above.
-- Hyperparameters are config defaults, not tuned. Do **not** cite the
-  Optuna study in `logs/train.old` (old model).
+  and early stop on macro `val/f1` (patience 8), 100 epochs max, five
+  seeds from 1234, 16-mixed, `deterministic: false`. Evidence: config above.
+- Hyperparameters are config defaults, not tuned.
 
 ### 2.4 Attribution methods
 - 2.4.1 CAM: `s_{i,c} = h_i W_c^T`; logit_c = sum_i s_{i,c} + b_c (sum

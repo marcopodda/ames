@@ -10,8 +10,7 @@ The task is in-distribution functional-group prediction. Exact and canonical
 SMILES do not overlap across splits, and label prevalence is stable. Stereoisomers
 do overlap: 164 test and 64 validation molecules have a training molecule with
 the same stereo-free SMILES and identical labels. `ames-analyze` flags them
-(`train_stereo_overlap`) and reports every split also without them. On the July
-2026 checkpoint the effect on test macro F1 is below 0.001. Re-split by
+(`train_stereo_overlap`) and reports every split also without them. Re-split by
 stereo-free SMILES if a reviewer or a larger effect requires it; that needs
 retraining. A scaffold
 split answers a different generalization question and is not required for the
@@ -26,18 +25,19 @@ validation-selected thresholds only as a clearly labelled secondary analysis.
 
 ### Name the paper model in an experiment config
 
-The reported July 2026 checkpoint uses `self_contribution=true`.
-`config/experiment/paper.yaml` records the paper settings; the plain default
-keeps `self_contribution=false` as the ablation baseline. Because the residual
-adds no parameters, both architectures share state-dict keys. Evaluation and
+The paper model is the encoder network with the all-layer readout and
+`self_contribution=true`, chosen in December 2026 over the local-branch readout
+by a five-seed paired comparison (better hit@1 and top-k, slightly lower mass
+in core). `config/experiment/paper.yaml` records it and the plain default
+matches it; `readout=last` and `readout=local` are its ablation ladder, and
+`self_contribution` is not ablated. Because `self_contribution` adds no
+parameters, two architectures can share state-dict keys. Evaluation and
 analysis therefore always build the model from checkpoint hyperparameters, and
 resuming training checks the configured architecture against the checkpoint.
 
 ### Let early stopping set the training length
 
-`max_epochs` is 100. The July run hit the old limit of 30 with validation loss
-still falling, so its result depended on the epoch budget. With a larger limit,
-early stopping on `val/f1` (patience 8) decides, which keeps seed variation
+`max_epochs` is 100, so early stopping on `val/f1` (patience 8) decides, which keeps seed variation
 about the model rather than about truncation.
 
 ### Preserve sum pooling

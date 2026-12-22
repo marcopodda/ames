@@ -98,8 +98,7 @@ spatially shift atom-level attribution while leaving graph classification good.
 The optional `self_contribution` residual retains the central atom's projected
 features.
 
-The reported model enables it (`+experiment=paper`); the plain default keeps
-it off as the ablation baseline. The corrected version-4 reference masks
+It is on by default and in `+experiment=paper`. The corrected version-4 reference masks
 separate two hypotheses:
 
 1. reference-mask errors;
