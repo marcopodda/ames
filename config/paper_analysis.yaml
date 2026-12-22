@@ -1,0 +1,27 @@
+# @package _global_
+
+defaults:
+  - paths: default
+  - hydra: default
+  - _self_
+
+task_name: paper_analysis
+print_config: false
+
+# The checkpoint whose ames-analyze and ames-attribute runs are analysed.
+ckpt_path: ???
+partition: test
+analysis_dir: ${paths.log_dir}/analyze/runs/${checkpoint_run_name:${ckpt_path}}-${partition}
+attribution_dir: ${paths.log_dir}/attribute/runs/${checkpoint_run_name:${ckpt_path}}-${partition}
+
+resamples: 1000
+bootstrap_seed: 0
+# Fidelity where plausibility and the baselines disagree (methodology review 2.2).
+fidelity_classes: [halide, carboxylic_esters, carboxylic_amides]
+fidelity_methods: [cam, ig, occlusion, prior]
+distance_figure_methods: [cam, ig, occlusion]
+device: cpu
+
+hydra:
+  run:
+    dir: ${paths.log_dir}/${task_name}/runs/${checkpoint_run_name:${ckpt_path}}-${partition}

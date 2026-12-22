@@ -2,6 +2,7 @@
 dependencies = [
   "captum>=0.9.0",
   "datamol>=0.12.5",
+  "gxai-eval",
   "hydra-colorlog>=1.2.0",
   "hydra-core>=1.3.2",
   "hydra-optuna-sweeper>=1.2.0",
@@ -45,8 +46,12 @@ testpaths = ["tests"]
 ames-analyze = "ames.analyze:main"
 ames-attribute = "ames.attribute:main"
 ames-eval = "ames.eval:main"
+ames-paper-analysis = "ames.paper_analysis:main"
 ames-train = "ames.train:main"
 
 [tool.setuptools.packages.find]
 include = ["ames*"]
 where = ["src"]
+
+[tool.uv.sources]
+gxai-eval = { path = "../gxai-eval", editable = true }
